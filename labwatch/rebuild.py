@@ -516,6 +516,37 @@ def _weekly(
     """, [window_start, window_end])
 
 
+def _remember_monitoring_expectations(
+    connection: duckdb.DuckDBPyConnection, config: Config, as_of: datetime,
+) -> None:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS monitoring_expectations (
+            source_id VARCHAR, entity_id VARCHAR, first_expected_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (source_id, entity_id)
+        )
+    """)
+    expected = {(source, entity) for _, source, entity in quality._expected_entities(config)}
+    expected.update((f"source/{name}", f"source/{name}") for name in quality.enabled_collectors(config))
+    connection.execute("""
+        CREATE TEMP TABLE current_monitoring_expectations (source_id VARCHAR, entity_id VARCHAR)
+    """)
+    connection.executemany("INSERT INTO current_monitoring_expectations VALUES (?, ?)", sorted(expected))
+    # Earlier replayed runs can establish when a source or entity was already expected.
+    # A run for an existing source alone cannot establish the age of a newly added entity.
+    connection.execute("""
+        INSERT INTO monitoring_expectations
+        SELECT e.source_id, e.entity_id, least(?::TIMESTAMPTZ, min(r.started_at))
+        FROM current_monitoring_expectations e
+        LEFT JOIN collection_results r ON r.source_id = e.source_id AND r.completed_at <= ?
+            AND (e.entity_id = e.source_id OR list_contains(r.expected_entities, e.entity_id))
+        WHERE NOT EXISTS (
+            SELECT 1 FROM monitoring_expectations previous
+            WHERE previous.source_id = e.source_id AND previous.entity_id = e.entity_id
+        )
+        GROUP BY e.source_id, e.entity_id
+    """, [as_of, as_of])
+
+
 def _rebuild_locked(
     store: RawStore, window_start: datetime | None, window_end: datetime | None,
     *, config: Config | None = None, as_of: datetime | None = None,
@@ -556,6 +587,7 @@ def _rebuild_locked(
         _weekly(connection, window_start, window_end)
         if config is not None and as_of is not None:
             quality.finish(connection, config, as_of, tuple(_OBSERVATIONS.values()))
+            _remember_monitoring_expectations(connection, config, as_of)
         connection.commit()
     return path
 

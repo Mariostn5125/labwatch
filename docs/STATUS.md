@@ -329,15 +329,29 @@
   passed offline. Tests cover each rule's boundaries, grouped incidents,
   coverage gaps, ambiguous evidence, and raw replay with persisted forecasts.
   No dependencies were added.
+- Completed milestone 15. Monitoring rules group stale source and entity
+  evidence with consecutive collection failures in one incident per enabled
+  source. Configured entities and collector stream coverage each contribute
+  to source freshness. First-expected timestamps survive analytics rebuilds
+  and restarts, including when no valid samples have arrived.
+- Monitoring reads validated samples and persisted collection outcomes even
+  when the load reports quality errors. A complete valid result resets a
+  source's failure streak. An explicit service-down probe remains valid, and
+  an unfinished run does not increment the count.
+- Fixed milestone 14 backup-failure freshness. A failed weekly backup stays
+  active while complete task-query coverage for its job is current and the
+  failure is still the latest completed execution.
+- Verified with `./check.sh`. All 196 tests and syntax compilation passed
+  offline. No dependencies were added.
 
 ## Next
 
-- Implement milestone 15 monitoring rules, then delivery, alert CLI wiring,
+- Implement durable alert delivery and cooldowns, then alert CLI wiring,
   reporting, timers, heartbeat delivery, and the multi-week synthetic demo.
   Cursor persistence remains later work. Callers provide history options and
   explicit bindings where the task API does not expose job identity.
 
 ## Blocked
 
-- No blockers for milestone 14. Building and installing the console command
+- No blockers for milestone 15. Building and installing the console command
   remains coordinator work.

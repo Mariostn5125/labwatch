@@ -1,4 +1,4 @@
-"""Evaluate domain rules against quality-checked telemetry and group incidents."""
+"""Evaluate rules against quality-checked telemetry and group incidents."""
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ import duckdb
 from labwatch.collectors.base import Clock
 from labwatch.config import AlertConfig, AlertKind, Config
 from labwatch.models import Scalar, require_utc
-from labwatch.quality import QualityResult
+from labwatch.quality import QualityResult, _expected_entities, enabled_collectors
 from labwatch.rebuild import _rebuild_locked
 from labwatch.store import RawStore
 
@@ -22,6 +22,7 @@ class ProblemFamily(StrEnum):
     BACKUP_VOLUME = "backup_volume"
     GUEST_AVAILABILITY = "guest_availability"
     SERVICE_AVAILABILITY = "service_availability"
+    MONITORING = "monitoring"
 
 
 _FAMILIES = {
@@ -32,6 +33,8 @@ _FAMILIES = {
     AlertKind.BACKUP_STOPPED_SHARE: ProblemFamily.BACKUP_VOLUME,
     AlertKind.GUEST_STOPPED: ProblemFamily.GUEST_AVAILABILITY,
     AlertKind.SERVICE_DOWN: ProblemFamily.SERVICE_AVAILABILITY,
+    AlertKind.DATA_STALE: ProblemFamily.MONITORING,
+    AlertKind.COLLECTION_FAILED: ProblemFamily.MONITORING,
 }
 
 
@@ -94,11 +97,17 @@ def evaluate(db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime) 
     """Read an existing quality load. The caller owns the connection and snapshot."""
     require_utc(as_of)
     evidence = _Evidence(db, config, as_of)
+    monitoring = _monitoring_reasons(db, config, as_of)
     groups: dict[tuple[ProblemFamily, str], list[tuple[AlertConfig, AlertReason]]] = defaultdict(list)
     diagnostics = []
     for rule in sorted(config.alerts, key=lambda rule: rule.id):
         family = _FAMILIES.get(rule.kind)
         if family is None:
+            continue
+        if family == ProblemFamily.MONITORING:
+            if triggered := monitoring.get(rule.id):
+                source, reason = triggered
+                groups[family, source].append((rule, reason))
             continue
         outcome = evidence.check(rule)
         if isinstance(outcome, AlertDiagnostic):
@@ -131,6 +140,182 @@ def _reason(
 def _threshold(rule: AlertConfig, total: int) -> Fraction:
     assert rule.threshold_percent is not None
     return Fraction(str(rule.threshold_percent)) * total
+
+
+_SOURCE_STREAMS = {
+    "source/proxmox": ("node_samples", "guest_samples", "pool_samples", "backup_jobs"),
+    "source/zfs": ("pool_samples",),
+    "source/gpu": ("gpu_samples",),
+    "source/http": ("service_samples",),
+}
+
+
+@dataclass(frozen=True)
+class _Collection:
+    run_id: str
+    started_at: datetime
+    completed_at: datetime
+    expected: list[str] | None
+    received: list[str] | None
+    outcome: str
+    error_code: str | None
+
+
+@dataclass(frozen=True)
+class _Freshness:
+    first_expected_at: datetime
+    last_valid_at: datetime | None = None
+
+    @property
+    def reference_at(self) -> datetime:
+        return self.last_valid_at or self.first_expected_at
+
+
+class _MonitoringSource:
+    def __init__(
+        self, db: duckdb.DuckDBPyConnection, source: str, as_of: datetime,
+        expected: list[tuple[str, str]], markers: set[str], first_expected: dict[str, datetime],
+    ) -> None:
+        self.as_of = as_of
+        self.source = source
+        self.markers = markers
+        self.collections = [_Collection(*row) for row in db.execute("""
+            SELECT run_id, started_at, completed_at, expected_entities, received_entities, outcome, error_code
+            FROM collection_results
+            WHERE source_id = ? AND collector = ? AND completed_at <= ?
+            ORDER BY completed_at DESC, started_at DESC, run_id DESC
+        """, [source, source.removeprefix("source/"), as_of]).fetchall()]
+        self.valid_by_run: dict[str, dict[str, datetime]] = defaultdict(dict)
+        latest: dict[tuple[str, str], datetime] = {}
+        for stream in _SOURCE_STREAMS[source]:
+            # Backup-job freshness follows task-query coverage, independent of executions.
+            freshness = """max(least(collected_at, observed_at, coverage_end))
+                FILTER (WHERE coverage_complete AND coverage_end <= $as_of)
+            """ if stream == "backup_jobs" else "max(least(collected_at, observed_at))"
+            for run_id, entity, valid_at, fresh_at in db.execute(f"""
+                SELECT run_id, entity_id, max(least(collected_at, observed_at)), {freshness}
+                FROM {stream}
+                WHERE source_id = $source AND least(collected_at, observed_at) <= $as_of
+                GROUP BY run_id, entity_id
+            """, {"source": source, "as_of": as_of}).fetchall():
+                by_entity = self.valid_by_run[run_id]
+                by_entity[entity] = max(valid_at, by_entity.get(entity, valid_at))
+                if fresh_at is not None:
+                    key = stream, entity
+                    latest[key] = max(fresh_at, latest.get(key, fresh_at))
+        self.entities = {
+            (stream, entity): _Freshness(min(first_expected.get(entity, as_of), as_of), latest.get((stream, entity)))
+            for stream, entity in expected
+        }
+        self.first_expected_at = min(first_expected.get(source, as_of), as_of)
+
+    def _complete(self, result: _Collection) -> bool:
+        received = set(result.received or ())
+        return (
+            result.outcome == "success" and result.error_code is None
+            and received.issuperset(result.expected or ())
+            and (received - self.markers).issubset(self.valid_by_run.get(result.run_id, {}))
+        )
+
+    def _source_freshness(self) -> list[tuple[str, _Freshness]]:
+        covered = [(entity, freshness) for (_, entity), freshness in self.entities.items()]
+        if not covered:
+            # A complete device inventory can legitimately contain zero devices.
+            at = max((
+                min(self.valid_by_run.get(result.run_id, {}).values(), default=result.completed_at)
+                for result in self.collections if self._complete(result)
+            ), default=None)
+            return [(self.source, _Freshness(self.first_expected_at, at))]
+
+        # Inventory endpoints can return a valid empty listing, leaving only
+        # the persisted result's coverage marker as evidence for that stream.
+        started: dict[str, datetime] = {}
+        received: dict[str, datetime] = {}
+        for result in self.collections:
+            for marker in self.markers.intersection(result.expected or ()):
+                started[marker] = min(result.started_at, started.get(marker, result.started_at))
+            for marker in self.markers.intersection(result.received or ()):
+                received.setdefault(marker, result.completed_at)
+        covered.extend((marker, _Freshness(at, received.get(marker))) for marker, at in started.items())
+        return covered
+
+    def stale(self, rule: AlertConfig) -> AlertReason | None:
+        assert rule.max_age_seconds is not None
+        covered = (
+            self._source_freshness() if rule.entity == self.source else
+            [(entity, freshness) for (_, entity), freshness in self.entities.items() if entity == rule.entity]
+        )
+        stale = sorted({
+            entity for entity, item in covered
+            if (self.as_of - item.reference_at).total_seconds() > rule.max_age_seconds
+        })
+        if not stale:
+            return None
+        oldest = min((item for _, item in covered), key=lambda item: item.reference_at)
+        last_valid_at = oldest.last_valid_at if all(item.last_valid_at is not None for _, item in covered) else None
+        return _reason(
+            rule, oldest.reference_at, last_valid_at=last_valid_at.isoformat() if last_valid_at else None,
+            age_seconds=(self.as_of - oldest.reference_at).total_seconds(), max_age_seconds=rule.max_age_seconds,
+            stale_entities=", ".join(stale),
+        )
+
+    def failures(self, rule: AlertConfig) -> AlertReason | None:
+        assert rule.consecutive_failures is not None
+        failed_at = []
+        for result in self.collections:
+            if result.outcome in ("partial", "failed"):
+                failed_at.append(result.completed_at)
+            elif self._complete(result):
+                break
+            # A reported success with rejected samples cannot clear the streak.
+        if len(failed_at) < rule.consecutive_failures:
+            return None
+        return _reason(rule, failed_at[-1], failed_at[0], failure_count=len(failed_at),
+                       consecutive_failures=rule.consecutive_failures)
+
+
+def _monitoring_reasons(
+    db: duckdb.DuckDBPyConnection, config: Config, as_of: datetime,
+) -> dict[str, tuple[str, AlertReason]]:
+    sources = {f"source/{name}" for name in enabled_collectors(config)}
+    entities: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    owners: dict[str, set[str]] = defaultdict(set)
+    for stream, source, entity in _expected_entities(config):
+        entities[source].append((stream, entity))
+        owners[entity].add(source)
+    rules: dict[str, list[AlertConfig]] = defaultdict(list)
+    for rule in config.alerts:
+        if rule.kind in (AlertKind.DATA_STALE, AlertKind.COLLECTION_FAILED) and rule.entity in sources:
+            rules[rule.entity].append(rule)
+        elif rule.kind == AlertKind.DATA_STALE and len(owners[rule.entity]) == 1:
+            rules[next(iter(owners[rule.entity]))].append(rule)
+    if not rules:
+        return {}
+    first_expected: dict[str, dict[str, datetime]] = defaultdict(dict)
+    # Older quality snapshots may predate the expectation table.
+    if db.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_catalog = current_database() AND table_name = 'monitoring_expectations'
+        )
+    """).fetchone()[0]:
+        for source, entity, at in db.execute("""
+            SELECT source_id, entity_id, first_expected_at FROM monitoring_expectations
+            WHERE source_id IN (SELECT unnest(?::VARCHAR[]))
+        """, [sorted(rules)]).fetchall():
+            first_expected[source][entity] = at
+    proxmox_markers = {"source/proxmox/backup-jobs"} | {
+        f"{node}/{endpoint}" for node in config.proxmox.nodes for endpoint in ("qemu", "lxc", "storage", "tasks")
+    }
+    reasons = {}
+    for source, source_rules in rules.items():
+        markers = proxmox_markers if source == "source/proxmox" else set()
+        evidence = _MonitoringSource(db, source, as_of, entities[source], markers, first_expected[source])
+        for rule in source_rules:
+            reason = evidence.stale(rule) if rule.kind == AlertKind.DATA_STALE else evidence.failures(rule)
+            if reason is not None:
+                reasons[rule.id] = (source, reason)
+    return reasons
 
 
 class _Evidence:
@@ -226,8 +411,6 @@ class _Evidence:
         if len(results) != 1 or "unknown" in results or any(row[4] for row in rows):
             return _diagnostic(rule, "ambiguous_backup_result", completed_at)
         task_id, _, _, at, _ = max(rows, key=lambda row: row[3])
-        if self._stale(at):
-            return _diagnostic(rule, "stale_backup_evidence", at, completed_at)
         # Partial collection can retain an explicit outcome, but ambiguous job
         # attribution can hide a newer completed execution.
         job = self._latest(rule, "backup_jobs", "source/proxmox", "enabled, mapping_known")
@@ -236,8 +419,17 @@ class _Evidence:
                 return job
         elif job[2] is False:
             return _diagnostic(rule, "ambiguous_job_mapping", job[0])
+        coverage_at = self.db.execute("""
+            SELECT max(coverage_end) FROM backup_jobs
+            WHERE source_id = 'source/proxmox' AND entity_id = ? AND job_id = ?
+                AND coverage_complete AND greatest(least(collected_at, observed_at), coverage_end) <= ?
+        """, [rule.entity, rule.entity, self.as_of]).fetchone()[0]
+        if coverage_at is None:
+            return _diagnostic(rule, "stale_backup_evidence", at, completed_at)
+        if self._stale(coverage_at):
+            return _diagnostic(rule, "stale_backup_evidence", at, completed_at, coverage_at)
         if "failure" in results:
-            return _reason(rule, completed_at, at, result="failure", task_id=task_id)
+            return _reason(rule, completed_at, at, coverage_at, result="failure", task_id=task_id)
         return None
 
     def _coverage(self, rule: AlertConfig, start: datetime, end: datetime) -> bool:

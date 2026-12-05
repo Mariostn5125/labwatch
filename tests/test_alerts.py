@@ -147,6 +147,7 @@ class DomainRulesTest(unittest.TestCase):
         self.assert_decided(self.check_rules(AlertKind.POOL_USAGE), True)
 
     def test_latest_completed_backup_and_success_relative_to_failure(self) -> None:
+        self.job()
         for offset, triggers in ((-TICK, True), (timedelta(), False), (TICK, False)):
             with self.subTest(offset=offset):
                 self.db.execute("DELETE FROM task_events")
@@ -164,6 +165,24 @@ class DomainRulesTest(unittest.TestCase):
                     self.assert_decided(result, triggers)
                 if triggers:
                     self.assertEqual(result.incidents[0].reasons[0].evidence_times, (failed, NOW))
+
+    def test_weekly_backup_failure_stays_active_with_fresh_complete_query_coverage(self) -> None:
+        kind = AlertKind.BACKUP_FAILED
+        failed = NOW - 6 * DAY
+        collected = failed + TICK
+        age = timedelta(seconds=self.config.quality.max_age_seconds)
+        self.task("sample-weekly-failure", "failure", end=failed, at=collected)
+        self.job(end=NOW - age - TICK)
+        self.job(complete=False)
+        self.job(end=NOW + TICK)
+        self.assert_unknown(self.check_rules(kind), "stale_backup_evidence")
+
+        self.job(end=NOW - age)
+        outcome = self.check_rules(kind)
+        self.assert_decided(outcome, True)
+        self.assertEqual(outcome.incidents[0].reasons[0].evidence_times, (failed, collected, NOW - age))
+        self.task("sample-next-success", "success", end=NOW - TICK)
+        self.assert_decided(self.check_rules(kind), False)
 
     def test_failed_backup_unknown_outcome_mapping_and_stale_query(self) -> None:
         kind = AlertKind.BACKUP_FAILED
@@ -322,8 +341,7 @@ class DomainRulesTest(unittest.TestCase):
         missing_rule = replace(self.rules[AlertKind.BACKUP_MISSING], cooldown_seconds=40)
         usage_rule = replace(self.rules[AlertKind.POOL_USAGE], cooldown_seconds=5)
         rules = (zfs_rule, missing_rule, usage_rule, self.rules[AlertKind.POOL_FULL_WITHIN],
-                 self.rules[AlertKind.BACKUP_FAILED], self.rules[AlertKind.BACKUP_STOPPED_SHARE],
-                 self.rules[AlertKind.DATA_STALE], self.rules[AlertKind.COLLECTION_FAILED])
+                 self.rules[AlertKind.BACKUP_FAILED], self.rules[AlertKind.BACKUP_STOPPED_SHARE])
         result = evaluate(self.db, replace(self.config, alerts=rules), as_of=NOW)
         self.assertEqual(result, evaluate(self.db, replace(self.config, alerts=rules[::-1]), as_of=NOW))
         self.assertEqual(result.diagnostics, ())
