@@ -7,7 +7,24 @@ One GET per node, in order, at the Proxmox API endpoints:
   /api2/json/nodes/{node}/storage
 The configured base URL may be a server/prefix or end in /api2/json. Provision
 the token with read-only privileges externally; this collector performs no writes
-or privilege-management requests. No retries, per-guest requests or task queries.
+or privilege-management requests. No retries or per-guest requests.
+
+Pass TaskHistory to ProxmoxCollector(history=...) to additionally read cluster
+backup inventory and bounded pages of /nodes/{node}/tasks. Inventory-only calls
+remain compatible. The caller supplies/persists per-node cursors; this collector
+never reads or writes state files. Query start is max(history.start, cursor minus
+overlap), with a fixed upper bound captured before I/O. Pagination is capped.
+An independent archive query at/before query start establishes a retained boundary;
+without that evidence, coverage is unknown (quiet history and retention loss are
+indistinguishable). An empty page alone never establishes missing-backup evidence.
+Coverage applies ONLY to the queried interval, not earlier cursor history.
+
+Backup attribution requires an explicit jobid/job-id/job_id in source metadata or
+a supplied TaskJobBinding from trusted task metadata. Ordinary task listings may
+not expose job identity. A unique VM/time/schedule candidate is NOT proof of a job;
+absent, conflicting and ambiguous identities stay unknown. No detail/log endpoint
+or backup-size collection is implemented here. Cursor proposals are withheld for
+incomplete scans and pending/unknown tasks, so an unfinished task is revisited.
 
 401/403 and unavailable/invalid token files yield AUTHENTICATION; other non-200
 statuses yield HTTP_STATUS. Malformed JSON, missing required fields, invalid types
@@ -17,7 +34,7 @@ endpoints/nodes are retained. Missing configured guests/pools in an otherwise va
 inventory yield INCOMPLETE, never an invented stopped/empty observation.
 
 Coverage includes node/status and node/{qemu,lxc,storage} inventory markers plus
-configured guest/pool IDs. Backup-job coverage belongs to milestone 5. Observations
+configured guest/pool IDs, and optional task/job coverage. Observations
 use node_status, guest_status and pool_status kinds with bytes and CPU percentages.
 Stopped guests may omit runtime metrics (stored as None); active storage must have
 positive capacity. Pool health describes availability, not underlying ZFS health.
@@ -25,17 +42,18 @@ Endpoints do not supply a sample timestamp, so observed_at remains None.
 """
 
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import json
 import math
 import re
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from labwatch.config import ConfigError
 from labwatch.collectors.base import CollectionContext, HTTPRequest, IOFailure
 from labwatch.models import (
     CollectionError, CollectionOutcome, CollectionResult, ErrorCode, Observation,
-    ParseStatus, RawEnvelope, Scalar,
+    ParseStatus, RawEnvelope, Scalar, require_utc,
 )
 
 
@@ -228,19 +246,408 @@ def _authorization(context: CollectionContext) -> str:
     return value
 
 
+def _fetch(
+    context: CollectionContext, authorization: str, url: str, marker: str, sequence: int,
+) -> RawEnvelope:
+    """Shared capture path; parse only this sanitized evidence, never raw credentials."""
+    request = HTTPRequest(
+        "GET", url, headers=(("Accept", "application/json"), ("Authorization", authorization)),
+        timeout_seconds=context.config.runtime.http_timeout_seconds,
+    )
+    payload: str | None = None
+    code: ErrorCode | None = None
+    status = ParseStatus.RAW
+    try:
+        response = context.http.request(request)
+        if len(response.body) > request.max_response_bytes:
+            raise IOFailure(ErrorCode.RESPONSE_TOO_LARGE)
+        payload = response.body.decode("utf-8", errors="replace")
+        if response.status_code in (401, 403):
+            code = ErrorCode.AUTHENTICATION
+        elif response.status_code != 200:
+            code = ErrorCode.HTTP_STATUS
+        else:
+            try:
+                response.body.decode("utf-8")
+            except UnicodeError:
+                code, status = ErrorCode.INVALID_RESPONSE, ParseStatus.INVALID
+    except IOFailure as error:
+        code = error.code
+    if code is not None and status != ParseStatus.INVALID:
+        status = ParseStatus.ERROR
+    return context.envelope(
+        source_id=SOURCE_ID, collector=COLLECTOR, entity_id=marker, sequence=sequence,
+        payload=payload, parse_status=status, error_code=code, request=request,
+    )
+
+
+@dataclass(frozen=True)
+class TaskCursor:
+    node: str
+    through: datetime
+
+    def __post_init__(self) -> None:
+        require_utc(self.through)
+
+
+@dataclass(frozen=True)
+class TaskJobBinding:
+    task_id: str
+    job_id: str
+
+
+@dataclass(frozen=True)
+class TaskHistory:
+    start: datetime
+    cursors: tuple[TaskCursor, ...] = ()
+    bindings: tuple[TaskJobBinding, ...] = ()
+    overlap_seconds: int = 300
+    page_size: int = 100
+    max_pages: int = 100
+
+    def __post_init__(self) -> None:
+        require_utc(self.start)
+        if self.start.timestamp() < 0:
+            raise ValueError("task history start precedes the Unix epoch")
+        for value, maximum in ((self.overlap_seconds, 86400), (self.page_size, 500), (self.max_pages, 1000)):
+            if type(value) is not int or not 1 <= value <= maximum:
+                raise ValueError("invalid task history bounds")
+        object.__setattr__(self, "cursors", tuple(self.cursors))
+        object.__setattr__(self, "bindings", tuple(self.bindings))
+        if len({cursor.node for cursor in self.cursors}) != len(self.cursors):
+            raise ValueError("duplicate task cursor node")
+
+    def windows(self, nodes: tuple[str, ...], end: datetime) -> dict[str, int]:
+        require_utc(end)
+        if self.start >= end or any(cursor.node not in nodes or cursor.through > end for cursor in self.cursors):
+            raise ValueError("invalid task history window or cursor")
+        cursors = {cursor.node: int(cursor.through.timestamp()) for cursor in self.cursors}
+        floor = int(self.start.timestamp())
+        return {node: max(floor, cursors.get(node, floor) - self.overlap_seconds) for node in nodes}
+
+
+@dataclass(frozen=True)
+class TaskRecord:
+    task_id: str
+    node: str
+    task_kind: str
+    guest_id: int | None
+    started_at: int
+    ended_at: int | None
+    result: Literal["pending", "success", "failure", "unknown"]
+    exit_status: str | None
+    job_ids: tuple[str, ...]
+    envelope: RawEnvelope
+    conflict: bool = False
+
+
+@dataclass(frozen=True)
+class BackupJob:
+    job_id: str
+    node: str | None
+    enabled: bool
+    schedule: str | None
+    target_ids: tuple[int, ...]
+    selection: str
+    envelope: RawEnvelope
+
+
+def _epoch(value: object) -> int:
+    epoch = _integer(value)
+    try:
+        datetime.fromtimestamp(epoch, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        raise ParseError("invalid task timestamp") from None
+    return epoch
+
+
+def _iso(epoch: int | None) -> str | None:
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat() if epoch is not None else None
+
+
+def parse_tasks(payload: bytes | str, *, node: str, envelope: RawEnvelope) -> tuple[TaskRecord, ...]:
+    """Pure task parser. End time AND a terminal status are required for success."""
+    records: list[TaskRecord] = []
+    for value in _inventory(payload):
+        row = _object(value)
+        if "node" in row and _text(row["node"]) != node:
+            raise ParseError("task node disagrees with endpoint")
+        started = _epoch(_required(row, "starttime"))
+        ended = _epoch(row["endtime"]) if row.get("endtime") is not None else None
+        if ended == 0:
+            ended = None
+        if ended is not None and ended < started:
+            raise ParseError("task completion precedes start")
+        status = _text(row["exitstatus"]) if row.get("exitstatus") is not None else (
+            _text(row["status"]) if row.get("status") is not None else None
+        )
+        result: Literal["pending", "success", "failure", "unknown"]
+        if ended is None:
+            result = "pending"
+        elif status is None or status.lower() in ("running", "stopped", "unknown") or row.get("status") == "running":
+            result = "unknown"
+        else:
+            result = "success" if status == "OK" else "failure"
+        guest = row.get("id")
+        guest_id = None
+        if type(guest) is int or (isinstance(guest, str) and guest.isascii() and guest.isdigit()):
+            guest_id = _integer(int(guest), positive=True)
+        records.append(TaskRecord(
+            task_id=_text(_required(row, "upid")), node=node, task_kind=_text(_required(row, "type")),
+            guest_id=guest_id, started_at=started, ended_at=ended, result=result, exit_status=status,
+            job_ids=tuple(sorted({_text(row[key]) for key in ("jobid", "job-id", "job_id") if row.get(key) is not None})),
+            envelope=envelope,
+        ))
+    return tuple(records)
+
+
+def parse_backup_jobs(payload: bytes | str, *, envelope: RawEnvelope) -> tuple[BackupJob, ...]:
+    """Parse job definitions without inferring their task executions or absence."""
+    jobs: list[BackupJob] = []
+    seen: set[str] = set()
+    for value in _inventory(payload):
+        row = _object(value)
+        job_id = _text(_required(row, "id"))
+        if job_id in seen:
+            raise ParseError("duplicate backup job ID")
+        seen.add(job_id)
+        targets = row.get("vmid", "")
+        if isinstance(targets, str):
+            parts = re.split(r"[,;\s]+", targets.strip()) if targets.strip() else []
+            if any(not part.isascii() or not part.isdigit() for part in parts):
+                raise ParseError("invalid backup target IDs")
+            target_ids = tuple(_integer(int(part), positive=True) for part in parts)
+        elif isinstance(targets, list):
+            target_ids = tuple(_integer(item, positive=True) for item in targets)
+        else:
+            raise ParseError("invalid backup target IDs")
+        if len(set(target_ids)) != len(target_ids):
+            raise ParseError("duplicate backup target IDs")
+        all_guests = _flag(row.get("all", 0))
+        selection = "all" if all_guests else "pool" if row.get("pool") else "explicit" if target_ids else "unknown"
+        jobs.append(BackupJob(
+            job_id=job_id, node=_text(row["node"]) if row.get("node") is not None else None,
+            enabled=_flag(_required(row, "enabled")),
+            schedule=_text(row["schedule"]) if row.get("schedule") is not None else None,
+            target_ids=target_ids, selection=selection, envelope=envelope,
+        ))
+    return tuple(jobs)
+
+
+def _merge_task(old: TaskRecord, new: TaskRecord) -> TaskRecord:
+    identity = lambda task: (task.node, task.task_kind, task.guest_id, task.started_at)
+    terminal = {"success", "failure"}
+    conflict = old.conflict or identity(old) != identity(new) or (
+        old.result in terminal and new.result in terminal
+        and (old.result, old.ended_at, old.exit_status) != (new.result, new.ended_at, new.exit_status)
+    )
+    # Archive evidence wins over stale pending copies on a later overlapping page.
+    chosen = old if old.result in terminal and new.result not in terminal else new
+    return replace(chosen, result="unknown" if conflict else chosen.result, conflict=conflict,
+                   job_ids=tuple(sorted(set(old.job_ids) | set(new.job_ids))))
+
+
+def _job_mapping(task: TaskRecord, jobs: tuple[BackupJob, ...], bindings: tuple[TaskJobBinding, ...]) -> tuple[str | None, str, set[str]]:
+    if task.task_kind != "vzdump":
+        return None, "not_backup", set()
+    candidates = {job.job_id for job in jobs if (job.node is None or job.node == task.node) and (
+        task.guest_id is None or job.selection != "explicit" or task.guest_id in job.target_ids
+    )}
+    explicit = set(task.job_ids) | {binding.job_id for binding in bindings if binding.task_id == task.task_id}
+    if not task.conflict and len(explicit) == 1:
+        job_id = next(iter(explicit))
+        if job_id in candidates:
+            return job_id, "explicit", set()
+    reason = "ambiguous" if len(explicit) > 1 or len(candidates) > 1 else "unknown"
+    return None, reason, candidates | explicit
+
+
+@dataclass(frozen=True)
+class _HistoryBatch:
+    expected: tuple[str, ...]
+    received: tuple[str, ...]
+    envelopes: tuple[RawEnvelope, ...]
+    observations: tuple[Observation, ...]
+    errors: tuple[CollectionError, ...]
+
+
+@dataclass(frozen=True)
+class _HistoryCoverage:
+    since: int
+    available: int | None
+    complete: bool
+    reason: str
+    proof: RawEnvelope | None
+
+
+def _collect_history(
+    context: CollectionContext, authorization: str, base_url: str, options: TaskHistory,
+    windows: dict[str, int], end: int, sequence_start: int,
+) -> _HistoryBatch:
+    envelopes: list[RawEnvelope] = []
+    observations: list[Observation] = []
+    errors: list[CollectionError] = []
+    received: set[str] = set()
+    job_marker = "source/proxmox/backup-jobs"
+    configured = set(context.config.proxmox.backup_jobs)
+    expected = {job_marker, *(f"{node}/tasks" for node in windows)} | configured
+    tasks: dict[str, TaskRecord] = {}
+    conflicting_sources: set[str] = set()
+    # Each coverage row includes its own proof reference; no cursor is implicit.
+    coverage: dict[str, _HistoryCoverage] = {}
+
+    def error(envelope: RawEnvelope, code: ErrorCode, entity: str | None = None) -> None:
+        errors.append(CollectionError(
+            source_id=SOURCE_ID, collector=COLLECTOR, entity_id=entity or envelope.entity_id,
+            occurred_at=envelope.collected_at, code=code, raw_record_id=envelope.record_id,
+            retryable=code in (ErrorCode.TIMEOUT, ErrorCode.CONNECTION),
+        ))
+
+    def fetch(path: str, marker: str) -> RawEnvelope:
+        envelope = _fetch(context, authorization, f"{base_url}/{path}", marker, sequence_start + len(envelopes))
+        envelopes.append(envelope)
+        if envelope.error_code is not None:
+            error(envelope, envelope.error_code)
+        return envelope
+
+    def parsed(envelope: RawEnvelope, invalid: bool = False) -> RawEnvelope:
+        envelope = replace(envelope, parse_status=ParseStatus.INVALID if invalid else ParseStatus.PARSED,
+                           error_code=ErrorCode.INVALID_RESPONSE if invalid else None)
+        envelopes[-1] = envelope
+        if invalid:
+            error(envelope, ErrorCode.INVALID_RESPONSE)
+        return envelope
+
+    jobs: tuple[BackupJob, ...] = ()
+    job_envelope = fetch("cluster/backup", job_marker)
+    if job_envelope.error_code is None:
+        try:
+            assert job_envelope.payload is not None
+            jobs = parse_backup_jobs(job_envelope.payload, envelope=job_envelope)
+        except ParseError:
+            job_envelope = parsed(job_envelope, invalid=True)
+        else:
+            job_envelope = parsed(job_envelope)
+            received.add(job_marker)
+            for missing in sorted(configured - {job.job_id for job in jobs}):
+                error(job_envelope, ErrorCode.INCOMPLETE, missing)
+
+    for node, since in windows.items():
+        marker = f"{node}/tasks"
+        path = f"nodes/{quote(node, safe='')}/tasks"
+        oldest: int | None = None
+        proof: RawEnvelope | None = None
+        exhausted = False
+        reason = "page_limit"
+        for page in range(options.max_pages):
+            query = urlencode({"start": page * options.page_size, "limit": options.page_size,
+                               "since": since, "until": end, "source": "all"})
+            envelope = fetch(f"{path}?{query}", marker)
+            if envelope.error_code is not None:
+                reason = "page_failed"
+                break
+            try:
+                assert envelope.payload is not None
+                rows = parse_tasks(envelope.payload, node=node, envelope=envelope)
+                if len(rows) > options.page_size or any(not since <= row.started_at <= end for row in rows):
+                    raise ParseError("task page violates requested bounds")
+            except ParseError:
+                parsed(envelope, invalid=True)
+                reason = "page_failed"
+                break
+            proof = parsed(envelope)
+            for task in rows:
+                oldest = task.started_at if oldest is None else min(oldest, task.started_at)
+                if task.task_id in tasks and tasks[task.task_id].node != task.node:
+                    conflicting_sources.update((task.node, tasks[task.task_id].node))
+                tasks[task.task_id] = _merge_task(tasks[task.task_id], task) if task.task_id in tasks else task
+            if len(rows) < options.page_size:
+                exhausted = True
+                break
+        complete = False
+        if exhausted:
+            query = urlencode({"start": 0, "limit": 1, "until": since, "source": "archive"})
+            envelope = fetch(f"{path}?{query}", marker)
+            reason = "boundary_failed"
+            if envelope.error_code is None:
+                try:
+                    assert envelope.payload is not None
+                    boundary = parse_tasks(envelope.payload, node=node, envelope=envelope)
+                    if len(boundary) > 1 or any(task.started_at > since or task.ended_at is None for task in boundary):
+                        raise ParseError("invalid retained history boundary")
+                except ParseError:
+                    parsed(envelope, invalid=True)
+                else:
+                    proof = parsed(envelope)
+                    complete = bool(boundary)
+                    reason = "complete" if complete else "retention_unverified"
+        if not complete and reason in ("retention_unverified", "page_limit") and proof is not None:
+            error(proof, ErrorCode.INCOMPLETE, marker)
+        coverage[node] = _HistoryCoverage(since, since if complete else oldest, complete, reason, proof)
+
+    conflicted_nodes = {task.node for task in tasks.values() if task.conflict} | conflicting_sources
+    uncertain_jobs: set[str] = set()
+    for task in sorted(tasks.values(), key=lambda item: (item.started_at, item.task_id)):
+        job_id, mapping, uncertain = _job_mapping(task, jobs, options.bindings)
+        uncertain_jobs.update(uncertain & configured)
+        if task.conflict:
+            error(task.envelope, ErrorCode.INCOMPLETE, f"{task.node}/tasks")
+        observations.append(_observation(task.envelope, task.task_id, "task_event", (
+            ("task_id", task.task_id), ("node_id", task.node), ("task_kind", task.task_kind),
+            ("guest_id", task.guest_id), ("started_at", _iso(task.started_at)), ("ended_at", _iso(task.ended_at)),
+            ("result", task.result), ("exit_status", task.exit_status), ("job_id", job_id),
+            ("job_mapping", mapping), ("conflicting_copies", task.conflict),
+        )))
+    for node, row in coverage.items():
+        if node in conflicted_nodes:
+            row = replace(row, complete=False, reason="conflicting_tasks")
+        coverage[node] = row
+        if row.complete:
+            received.add(f"{node}/tasks")
+        if row.proof is not None:
+            can_advance = row.complete and all(task.result in ("success", "failure") for task in tasks.values() if task.node == node)
+            observations.append(_observation(row.proof, f"{node}/tasks", "task_coverage", (
+                ("node_id", node), ("requested_start", _iso(row.since)), ("requested_end", _iso(end)),
+                ("coverage_start", _iso(row.available)), ("coverage_end", _iso(end) if row.complete else None),
+                ("complete", row.complete), ("reason", row.reason), ("next_cursor", _iso(end) if can_advance else None),
+            )))
+    for job in jobs:
+        if job.job_id not in configured:
+            continue
+        received.add(job.job_id)
+        nodes = (job.node,) if job.node is not None else tuple(windows)
+        rows = [coverage[node] for node in nodes if node in coverage]
+        complete = bool(rows) and len(rows) == len(nodes) and all(row.complete for row in rows) and job.job_id not in uncertain_jobs
+        if job.job_id in uncertain_jobs or len(rows) != len(nodes) or not rows:
+            error(job.envelope, ErrorCode.INCOMPLETE, job.job_id)
+        observations.append(_observation(job.envelope, job.job_id, "backup_job", (
+            ("job_id", job.job_id), ("node_id", job.node), ("enabled", job.enabled), ("schedule", job.schedule),
+            ("target_ids", json.dumps(job.target_ids)), ("selection", job.selection),
+            ("coverage_start", _iso(max(row.since for row in rows)) if complete else None),
+            ("coverage_end", _iso(end) if complete else None), ("coverage_complete", complete),
+            ("mapping_known", job.job_id not in uncertain_jobs),
+        )))
+    return _HistoryBatch(tuple(sorted(expected)), tuple(sorted(received)), tuple(envelopes), tuple(observations), tuple(errors))
+
+
 @dataclass(frozen=True)
 class ProxmoxCollector:
-    """Stateless collector: authentication is read lazily once per collect call."""
+    """Authentication is read once per call; history options contain no credentials."""
+
+    history: TaskHistory | None = None
 
     def collect(self, context: CollectionContext) -> CollectionResult:
         started_at = context.clock.now()
         config = context.config.proxmox
+        windows = self.history.windows(config.nodes, started_at) if self.history is not None else {}
         markers = {
             (node, endpoint): node if endpoint == "status" else f"{node}/{endpoint}"
             for node in config.nodes for endpoint in ENDPOINTS
         }
         configured_entities = set(config.expected_running_guests) | set(config.storage_pools)
         expected = set(markers.values()) | configured_entities
+        if self.history is not None:
+            expected.update({"source/proxmox/backup-jobs", *(f"{node}/tasks" for node in windows), *config.backup_jobs})
         envelopes: list[RawEnvelope] = []
         observations: list[Observation] = []
         errors: list[CollectionError] = []
@@ -256,7 +663,7 @@ class ProxmoxCollector:
             ))
 
         def finish() -> CollectionResult:
-            usable = bool(received)
+            usable = bool(received or observations or any(item.parse_status == ParseStatus.PARSED for item in envelopes))
             failed = bool(errors or expected - received or not usable)
             outcome = (CollectionOutcome.PARTIAL if usable and failed else
                        CollectionOutcome.SUCCESS if usable else CollectionOutcome.FAILED)
@@ -268,7 +675,7 @@ class ProxmoxCollector:
                 errors=tuple(errors), error_code=errors[0].code if errors else ErrorCode.INCOMPLETE if failed else None,
             )
 
-        if not config.nodes:
+        if not config.nodes and self.history is None:
             return finish()
         try:
             authorization = _authorization(context)
@@ -285,36 +692,8 @@ class ProxmoxCollector:
         if not base_url.endswith("/api2/json"):
             base_url += "/api2/json"
         for sequence, ((node, endpoint), marker) in enumerate(markers.items()):
-            request = HTTPRequest(
-                "GET", f"{base_url}/nodes/{quote(node, safe='')}/{endpoint}",
-                headers=(("Accept", "application/json"), ("Authorization", authorization)),
-                timeout_seconds=context.config.runtime.http_timeout_seconds,
-            )
-            payload: str | None = None
-            code: ErrorCode | None = None
-            status = ParseStatus.RAW
-            try:
-                response = context.http.request(request)
-                if len(response.body) > request.max_response_bytes:
-                    raise IOFailure(ErrorCode.RESPONSE_TOO_LARGE)
-                payload = response.body.decode("utf-8", errors="replace")
-                if response.status_code in (401, 403):
-                    code = ErrorCode.AUTHENTICATION
-                elif response.status_code != 200:
-                    code = ErrorCode.HTTP_STATUS
-                else:
-                    try:
-                        response.body.decode("utf-8")
-                    except UnicodeError:
-                        code, status = ErrorCode.INVALID_RESPONSE, ParseStatus.INVALID
-            except IOFailure as error:
-                code = error.code
-            if code is not None and status != ParseStatus.INVALID:
-                status = ParseStatus.ERROR
-            envelope = context.envelope(
-                source_id=SOURCE_ID, collector=COLLECTOR, entity_id=marker, sequence=sequence,
-                payload=payload, parse_status=status, error_code=code, request=request,
-            )
+            envelope = _fetch(context, authorization, f"{base_url}/nodes/{quote(node, safe='')}/{endpoint}", marker, sequence)
+            code = envelope.error_code
             if code is None:
                 try:
                     assert envelope.payload is not None
@@ -337,4 +716,12 @@ class ProxmoxCollector:
             if inventory in inventory_records:
                 envelope = next(item for item in envelopes if item.record_id == inventory_records[inventory])
                 record_error(envelope, ErrorCode.INCOMPLETE, entity=entity)
+        if self.history is not None:
+            history = _collect_history(context, authorization, base_url, self.history, windows,
+                                       int(started_at.timestamp()), len(envelopes))
+            expected.update(history.expected)
+            received.update(history.received)
+            envelopes.extend(history.envelopes)
+            observations.extend(history.observations)
+            errors.extend(history.errors)
         return finish()

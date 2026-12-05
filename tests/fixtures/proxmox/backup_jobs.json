@@ -1,0 +1,8 @@
+{
+  "data": [
+    {"id": "sample-backup", "node": "sample-node", "enabled": 1,
+     "schedule": "sun 02:00", "vmid": "101,102", "storage": "sample-pool"},
+    {"id": "sample-disabled", "node": "sample-node", "enabled": 0,
+     "schedule": "sat 03:00", "vmid": "201", "storage": "sample-pool"}
+  ]
+}

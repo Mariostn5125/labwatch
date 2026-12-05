@@ -1,0 +1,8 @@
+{
+  "data": [
+    {"upid": "sample-task-pending", "type": "vzdump", "id": "101",
+     "starttime": 1600, "status": "OK", "jobid": "sample-backup"},
+    {"upid": "sample-task-success", "type": "vzdump", "id": "101",
+     "starttime": 1500, "endtime": 1550, "status": "OK", "jobid": "sample-backup"}
+  ]
+}

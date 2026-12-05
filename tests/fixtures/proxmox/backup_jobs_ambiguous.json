@@ -1,0 +1,8 @@
+{
+  "data": [
+    {"id": "sample-backup", "node": "sample-node", "enabled": 1,
+     "schedule": "sun 02:00", "vmid": "101"},
+    {"id": "sample-overlap", "node": "sample-node", "enabled": 1,
+     "schedule": "sun 02:00", "vmid": "101"}
+  ]
+}

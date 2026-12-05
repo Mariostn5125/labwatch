@@ -67,7 +67,8 @@
 - Completed milestone 4: a stateless Proxmox collector issues exactly one injected
   GET for each configured node's status, QEMU, LXC and storage inventory endpoints.
   It reads the full PVEAPIToken authorization value lazily once per collection call
-  and retains no credentials on the collector. No tasks, backups or writes occur.
+  and retains no credentials on the collector. Milestone 4 added no task/backup
+  collection or writes.
 - Added pure parsers returning typed observations with byte quantities, CPU
   percentages, guest states and storage availability. Invalid JSON, required-field
   failures and impossible values produce INVALID_RESPONSE; 401/403 produce
@@ -84,11 +85,39 @@
   weekly backups with 55% stopped volume (216 + 180 GiB stopped; 324 GiB running).
 - Verified milestone 4 with `./check.sh`: all 46 tests and syntax compilation
   pass; `git diff --check` is clean. No dependencies were added or installed.
+- Completed milestone 5 through `ProxmoxCollector(history=TaskHistory(...))`.
+  The caller supplies a UTC start and optional per-node `TaskCursor` values;
+  inventory-only calls remain compatible. History adds one cluster backup-job
+  query, bounded task pages and an archive-boundary probe per configured node.
+- Task queries use the later of the requested start and cursor minus bounded
+  overlap, with a fixed upper time and page cap. Raw pages remain intact; task
+  observations deduplicate by source task ID. Completed evidence supersedes stale
+  pending copies; contradictory copies become unknown and invalidate coverage.
+- Pending, success, failure and unknown results remain distinct. Neither an OK
+  string without an end time nor a conflicting running status counts as success.
+  Cursor proposals are withheld for incomplete scans and pending/unknown tasks.
+- Backup inventory preserves enabled state, schedule and target selection.
+  Attribution requires explicit source job metadata or `TaskJobBinding` evidence;
+  VM/schedule similarity is not proof. Missing or ambiguous identities remain
+  unknown and prevent claiming complete coverage for affected configured jobs.
+- Task/job coverage describes only the actually queried interval. A retained
+  archive record at/before its start plus completed pagination is required to
+  establish the boundary. Quiet history and retention loss cannot otherwise be
+  distinguished: empty or truncated evidence reports unknown coverage, never a
+  missing backup. Failed pages retain earlier task observations in a partial result.
+- Added hand-written synthetic job/task responses and offline tests for overlap,
+  repeated pages, cursor limits, task states, mappings, retention, multi-node
+  coverage, failed requests and credential exclusion. No new dependencies.
+- Verified milestone 5 with `./check.sh`: all 63 tests and syntax compilation
+  pass; `git diff --check` is clean.
 
 ## Next
 
-- Implement milestone 5: Proxmox task history and backup inventory using synthetic
-  recorded responses. The Proxmox collector is not yet wired to CLI execution.
+- Implement milestone 6: per-guest backup artifact sizes and historical guest
+  state. No backup-size extraction was added in milestone 5.
+- Cursor persistence/coverage aggregation and CLI execution wiring remain later
+  milestones; callers currently provide history options and explicit bindings
+  where the task API does not expose job identity.
 - Follow the remaining small tasks in docs/DESIGN.md; the remaining collectors,
   storage, checks, forecasting, rule evaluation, delivery, reporting and timers
   are not implemented. Backup volume extraction/aggregation, heartbeat delivery,
