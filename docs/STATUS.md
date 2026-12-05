@@ -44,10 +44,31 @@
   invalid references, optional/disabled heartbeat and safe lazy token loading.
 - Verified the gap/config amendment with `./check.sh`: all 24 tests and syntax
   compilation pass. `git diff --check` is clean; no dependencies were added.
+- Completed milestone 3: immutable raw envelopes, normalized scalar observations,
+  structured error codes and per-source collection results with success/partial/
+  failed outcomes, expected/received entity coverage, UTC times and provenance.
+- Added collector, clock, HTTP transport and subprocess runner protocols plus a
+  frozen context carrying validated config and injected I/O. Fixed clocks and
+  explicit per-source sequence numbers produce deterministic envelope metadata.
+- Added strict ordered fixture HTTP/command replay from a new synthetic manifest.
+  Responses include HTTP success/down status, command success/nonzero exit and
+  typed timeouts. Unexpected or unconsumed I/O fails explicitly; no live fallback
+  exists. Manifest command arguments remain a sequence, never a shell string.
+- Raw captures exclude request metadata, strip credential fields and redact known
+  request secrets, including echoed values. Constructor-only secrets are not
+  serialized. Invalid credential-bearing text is withheld; safe malformed text
+  remains available as evidence. Error records contain codes, not exception text.
+- Added offline tests for protocol injection, deterministic metadata, UTC and
+  provenance checks, source outcomes, strict replay and credential exclusion.
+  Tests block live socket/subprocess operations. No concrete collector was added.
+- Verified milestone 3 with `./check.sh`: all 35 tests and syntax compilation
+  pass; `git diff --check` is clean. No new dependencies or installations.
 
 ## Next
 
-- Implement milestone 3: collector contracts, envelopes and injected fixture I/O.
+- Implement milestone 4: Proxmox node, guest and storage collection using the new
+  contracts and synthetic recorded responses. Pass originating requests or known
+  secret values to raw capture so echoed credentials are removed.
 - Follow the remaining small tasks in docs/DESIGN.md; production collectors,
   storage, checks, forecasting, rule evaluation, delivery, reporting and timers
   are not implemented. Backup volume extraction/aggregation, heartbeat delivery,
@@ -55,7 +76,7 @@
 
 ## Blocked
 
-- No blocker for configuration or source-based tests; no new dependencies or
+- No blocker for configuration, collector contracts or source-based tests; no new dependencies or
   installations. Only Python's standard library is used in this milestone.
 - Storage will require coordinator-provided `duckdb` and a pinned version.
   Packaging uses `setuptools>=68`; building/installing the console command is

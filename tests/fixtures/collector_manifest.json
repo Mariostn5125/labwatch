@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "description": "Hand-written synthetic exchanges for collector contract tests; no live capture.",
+  "run_id": "sample-run",
+  "collected_at": "2030-01-08T12:00:00+00:00",
+  "observed_at": "2030-01-08T11:55:00+00:00",
+  "expected_record": {
+    "source_id": "source/sample",
+    "collector": "sample",
+    "entity_id": "sample-entity",
+    "kind": "sample_status",
+    "values": {"value": 42}
+  },
+  "http": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example.com/telemetry/sample",
+        "headers": {"Accept": "application/json"},
+        "timeout_seconds": 10,
+        "max_response_bytes": 1048576
+      },
+      "sensitive_headers": ["Authorization"],
+      "response": {
+        "status_code": 200,
+        "headers": {"Content-Type": "application/json"},
+        "body": "{\"data\": {\"id\": \"sample-entity\", \"value\": 42}}\n",
+        "elapsed_ms": 12.5
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "http://192.0.2.10/health",
+        "timeout_seconds": 5
+      },
+      "response": {
+        "status_code": 503,
+        "body": "{\"status\": \"down\"}",
+        "elapsed_ms": 2.0
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example.com/telemetry/slow",
+        "timeout_seconds": 5
+      },
+      "error": "timeout"
+    }
+  ],
+  "commands": [
+    {
+      "argv": ["sample-probe", "--status"],
+      "timeout_seconds": 5,
+      "response": {
+        "returncode": 0,
+        "stdout": "sample-entity ready\n",
+        "stderr": "",
+        "elapsed_ms": 4.0
+      }
+    },
+    {
+      "argv": ["sample-probe", "--unavailable"],
+      "timeout_seconds": 5,
+      "response": {
+        "returncode": 2,
+        "stdout": "",
+        "stderr": "synthetic probe unavailable\n",
+        "elapsed_ms": 1.0
+      }
+    },
+    {
+      "argv": ["sample-probe", "--slow"],
+      "timeout_seconds": 5,
+      "error": "timeout"
+    }
+  ]
+}
