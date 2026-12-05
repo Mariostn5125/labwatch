@@ -3,9 +3,10 @@
 ## Scope and execution
 
 Target Python 3.12. One CLI provides `collect`, `check`, `forecast`, `alert`, and
-`report`. Each invocation finishes; a systemd timer schedules work. There is no
-daemon. The repository currently contains only the CLI skeleton and its smoke
-test. Commands return status 2 until implemented; `--help` works. Run the skeleton
+`report`, plus a planned offline `demo` command. Each invocation finishes; a systemd
+timer schedules work. There is no daemon. The repository currently implements the
+CLI skeleton, typed configuration, lazy secret files and their tests. Pipeline
+commands return status 2 until implemented; `--help` works. Run the skeleton
 with `python3 -m labwatch`. Packaging declares the installed `labwatch` command.
 
 The eventual command sequence is collect, check, forecast, alert. A separate
@@ -16,11 +17,29 @@ failure, and 2 for invalid usage/configuration. Finding and successfully deliver
 an alert is successful execution. Partial collection preserves successful results
 and records failures before returning 1.
 
+The scheduled runner must attempt `alert` even when collection, quality checks or
+forecasting fail; a shell chain that stops at the first nonzero status would hide
+monitoring failures. Persist collection outcomes first, evaluate what remains
+usable, then return an aggregate failure status. If telemetry storage cannot be
+read, use an explicit monitoring incident for that operational failure rather
+than report no incidents. A stopped process cannot notify for itself: the external
+dead-man heartbeat below covers that case independently of labwatch and its host.
+
 All loading paths run quality validation, including forecast, alert, and report;
 running `check` explicitly is also useful for operators. A failed check must not
 hide a separately observed service outage or backup failure: downstream commands
 evaluate valid evidence and identify unavailable evidence as unknown. Unknown
-state is never treated as healthy or as proof of a domain failure.
+state is never treated as healthy or as proof of a domain failure. Absence of fresh
+valid evidence and recorded collector failures are themselves alertable monitoring
+problems, not just report diagnostics.
+
+The motivating regression scenario is a dashboard with health data two days old,
+a stopped monitoring container and disabled collection schedules, alongside a pool
+at 89% and weekly backups of about 938 GiB, roughly 62% from switched-off guests.
+Reproduce those conditions using synthetic data. Valid observations of the pool
+and stopped guest should alert independently, missing telemetry should produce a
+monitoring alert, and absence of labwatch itself must be detected outside labwatch.
+Backup reporting must explain both total volume and its guest-state composition.
 
 ## Dependencies and operating requirements
 
@@ -64,17 +83,21 @@ labwatch/
   forecast.py         daily points, linear fit, confidence diagnostics
   alerts.py           typed rules, incident grouping, cooldown and outbox
   notify.py           ntfy HTTP delivery with bounded retries
+  heartbeat.py        optional success ping to an external dead-man checker
   report.py           weekly Markdown rendering
+  demo.py             deterministic recorded-response replay, fake delivery
 tests/
   fixtures/           hand-written synthetic API bodies and command output
+    demo/             planned multi-week recordings, replay manifest and expectations
   test_*.py           offline unittest suites
 deploy/               later systemd service/timer templates
-config.example.toml   synthetic planned schema; no working credentials
+config.example.toml   validated synthetic schema; no working credentials
 docs/                 design and current status
 ```
 
-Only the three top-level package files and the smoke suite exist at this milestone.
-Create the other modules when their small tasks are implemented. Keep adapters
+The package entry points and config module exist with their tests. All collection,
+delivery, storage, reporting, heartbeat and demo modules remain planned. Create
+these modules when their small tasks are implemented. Keep adapters
 separate from parsers and calculations so tests can inject time and transport.
 
 ## Configuration and collection
@@ -86,9 +109,36 @@ logs. Read deployment credentials only when executing a configured operation.
 Validate configuration before opening a network connection or writing data;
 reject unknown rule kinds, duplicate IDs, missing fields, invalid intervals,
 percentages outside 0–100, and malformed URLs. Require TLS verification for the
-Proxmox API and ntfy; service probes may explicitly use HTTP. Do not follow
+Proxmox API, ntfy and heartbeat; service probes may explicitly use HTTP. Do not follow
 cross-origin redirects with authorization headers. Bound response sizes, command
 runtime, HTTP attempts, and connection timeouts.
+
+Configuration is immutable. Unknown keys and parameters for the wrong alert kind
+are errors. Durations and failure counts must be positive integers, not booleans;
+percentage thresholds must be finite numbers from 0 to 100. Proxmox storage and
+backup rule targets must occur in `proxmox.storage_pools` and `proxmox.backup_jobs`;
+guest targets must occur in `expected_running_guests`. Local ZFS pools have IDs
+`zfs/<pool>`, distinct from Proxmox's `<node>/storage/<pool>`.
+
+Monitoring source IDs are `source/proxmox` (the required Proxmox configuration),
+`source/zfs` and `source/gpu` (only when those collectors are enabled), and
+`source/http` (only when at least one service is configured). `collection_failed`
+accepts only these source IDs. `data_stale` also accepts configured node IDs,
+expected-running guest IDs, Proxmox pool IDs, enabled local ZFS pool IDs, backup
+job IDs and service IDs. Source-wide rules cover discovered entities such as GPUs
+without needing individual hardware IDs in config. Invalid or disabled-source
+references are rejected at load time. Use distinct IDs for nodes, jobs and services
+so an individual monitoring target has unambiguous ownership.
+
+`[heartbeat]` is optional and defaults to disabled when absent. If present it
+requires boolean `enabled`, allows `url` and `token_file`, and rejects other keys.
+An enabled heartbeat requires an HTTPS URL. Disabled configuration may omit the
+URL; any supplied URL must still validate. A token reference requires a URL and
+uses the same lazy `SecretFile` loader as other credentials. Resolve relative paths
+beside the config file. Reject credentials, fragments and query parameters in
+heartbeat URLs, as for the other HTTPS endpoints. The example explicitly sets
+`enabled = false` and supplies only a synthetic URL; no heartbeat is delivered by
+configuration loading or any current CLI stub.
 
 The collector protocol is conceptually:
 
@@ -116,6 +166,14 @@ Collectors cover:
   produce unknown job coverage. Report gaps if server retention cannot cover the
   requested history. Missing backups require an expected job and complete query
   coverage; an empty response alone is insufficient.
+  Also retrieve available task details/backup metadata identifying each task's
+  guest artifacts and their sizes. Retain source units and size basis, normalize
+  to integer bytes, and never substitute guest disk capacity for backup size.
+  Collect guest-state evidence at or before backup start; task metadata is usable
+  only if it explicitly describes that time. A stopped backup mode may briefly
+  stop a running guest, which must not be mistaken for an already switched-off
+  guest. If historical state cannot be established, store unknown rather than
+  joining to today's guest inventory.
 - ZFS: invoke local `zpool` through a fixed argument list requesting numeric
   capacity, allocated, and free bytes plus health. No shell interpolation. Parse
   synthetic recorded stdout, stderr, and exit status; distinguish absent tooling
@@ -147,16 +205,19 @@ collectors and completed parts so a crash or partial run remains visible.
 | Table | Identity and key columns | Meaning |
 | --- | --- | --- |
 | raw_envelopes (Parquet) | record_id, schema_version, run_id, source_id, collector, entity_id, collected_at, observed_at, payload_json/text, parse_status, error_code | Original telemetry body/output, without request authorization or secrets; collection time always present, source time optional |
-| collection_runs | run_id, started_at, completed_at, expected_collectors, outcome | Distinguishes empty, partial, failed and complete runs |
+| collection_runs | run_id, started_at, completed_at, expected_collectors, outcome | Distinguishes empty, partial, failed and complete runs; manifests survive collector errors |
+| collection_results | run_id, source_id, started_at, completed_at, expected_entities, received_entities, outcome, error_code | Per-source success/partial/failure evidence for consecutive-failure rules; interrupted runs become failed after their deadline |
 | node_samples | source_id, node_id, collected_at, cpu_percent, memory_used_bytes, memory_total_bytes, uptime_seconds | Node status |
 | guest_samples | source_id, node_id, guest_kind, guest_id, collected_at, state, cpu_percent, memory_used_bytes, memory_total_bytes | Observed state; expected state comes from config |
 | pool_samples | canonical_pool_id, source_id, collected_at, used_bytes, total_bytes, health | Consistent authoritative series per pool |
 | task_events | source_id, task_id, job_id, guest_id, task_kind, started_at, ended_at, result, collected_at | Tasks including backup executions and final results |
+| backup_artifacts | source_id, task_id, guest_id, artifact_id, job_id, started_at, ended_at, result, backup_size_bytes, size_basis, guest_state_at_backup, state_observed_at, state_evidence_record_id, collected_at | Nullable size/state with explicit unknown reasons; one guest artifact per task, linked to raw task/backup and state evidence |
 | backup_jobs | source_id, job_id, collected_at, enabled, schedule, target_ids, coverage_start, coverage_end | Expected backup inventory and task-query coverage |
 | gpu_samples | source_id, gpu_id, collected_at, utilization_percent, memory_used_bytes, memory_total_bytes, temperature_c, power_w | Nullable unsupported metrics |
 | service_samples | service_id, collected_at, status_code, latency_ms, healthy, error_code | Health probe evidence, including observed failures |
 | quality_results | run_id, entity_id, rule, severity, observed_at, detail | Freshness, missing intervals and invalid values |
 | forecasts | pool_id, as_of, window_start, daily_rate_bytes, full_at, confidence, r_squared, residual_std_bytes, sample_count, reason | Explainable derived estimate |
+| weekly_backup_volume | window_start, window_end, job_id, guest_id, size_basis, total_bytes, stopped_bytes, unknown_size_count, unknown_state_bytes, coverage_complete | Rebuildable aggregation of successful completed guest artifacts, used by report and share rule |
 | alert_state / outbox | incident_key, active, last_seen_at, last_sent_at, payload_hash, delivery_id, delivery_status | Mutable delivery state; kept outside rebuildable telemetry tables |
 
 DuckDB queries raw Parquet directly and rebuilds typed clean tables in transactions
@@ -166,6 +227,22 @@ known state; samples use source/entity/collection time plus a deterministic raw-
 tie break. Rebuilding twice from identical raw files must yield identical tables.
 Invalid observations remain in raw storage and quality diagnostics, excluded from
 usable clean views. Never rewrite historical raw data to correct parsing.
+
+Deduplicate backup artifacts by source/task/guest/artifact identity, not retrieval
+time. Multi-guest parent-task totals must not be added again to their child rows;
+derive task totals from those rows where attribution is complete. Size zero is a
+known value, missing size is null. Keep archive-size, logical-size and transferred
+byte measurements distinct via `size_basis`; only compare and sum the same basis.
+Do not treat deduplicated transfer traffic as the full backup artifact size.
+Failed or incomplete artifacts remain recorded with known sizes where available,
+but their partial bytes are reported separately from successful backup volume.
+
+`guest_state_at_backup` describes the state immediately before the backup operation
+starts. Prefer explicit historical task evidence; otherwise use the latest valid
+guest sample at or before start within `quality.max_age_seconds`. Later samples,
+ambiguous states and older evidence yield unknown, with an attribution reason.
+Weekly aggregation uses task completion in `[window_start, window_end)`, preserves
+guest identity and sums each artifact once even when task pages overlap.
 
 Keep mutable notification state in a separate `state.duckdb` so a rebuild cannot
 erase cooldowns. Lock the data directory during writes with `fcntl.flock` and fail
@@ -185,6 +262,22 @@ rows. Freshness uses collection time and checks source observation time where
 available; replaying old source observations must not make them current. Explicit
 failed probes count as collection evidence but not healthy service observations.
 Empty datasets and insufficient coverage return named failures, not green checks.
+
+`data_stale` compares evaluation time to the last valid collection time and source
+observation time where supplied, using the older evidence time. Invalid/replayed
+samples never reset freshness. For an entity with no valid samples, persist the
+time it was first expected and alert after `max_age_seconds`; restarts do not reset
+that grace period. A source-wide sample is complete only when all expected streams
+and configured entities are covered: one healthy entity cannot mask another's
+missing data. Backup-job freshness concerns inventory/task-query coverage, not the
+time of the last successful weekly execution (`backup_missing` covers that).
+
+For `collection_failed`, a partial or failed source result increments the source's
+consecutive-failure count; a complete valid result resets it. Counters survive
+restarts through persisted run results. Explicit service-down observations are
+valid telemetry and do not count as collector failures. A run that never starts
+cannot increment the counter; stale-data rules and the external checker detect
+that silence. Quality failures must still reach monitoring-rule evaluation.
 
 Forecast each authoritative pool series using the configured window (default
 30 days). Take the median used bytes for each UTC day, then use ordinary least
@@ -214,7 +307,8 @@ and fitted rate in reports. This method does not promise a statistical date rang
 
 Rules are TOML `[[alerts]]` entries with unique `id`, enumerated `kind`, an exact
 configured `entity`, `cooldown_seconds`, and the kind-specific parameter below.
-See all six example rules in `config.example.toml`.
+See all nine example rules in `config.example.toml`. Each rule is enabled by its
+presence; omit the optional backup-volume rule to disable it.
 
 | Kind | Parameter | Trigger on valid evidence |
 | --- | --- | --- |
@@ -224,19 +318,42 @@ See all six example rules in `config.example.toml`.
 | backup_missing | missing_days | No successful completion in the interval, given complete task coverage and an enabled expected job |
 | guest_stopped | none | Guest configured as expected-running has an explicit stopped state |
 | service_down | none | Latest fresh health probe explicitly failed |
+| data_stale | max_age_seconds | Entity or source has no valid sample within the positive maximum age; age strictly greater than the limit triggers |
+| collection_failed | consecutive_failures | Configured source has at least this positive count of consecutive partial/failed collection runs |
+| backup_stopped_share | threshold_percent | For a configured backup job, the share of the preceding seven complete UTC days' successful backup bytes from stopped guests is strictly above the threshold |
 
 For a newly configured backup job, wait until the entire missing interval is
 covered before declaring it missing. Disabled jobs do not trigger missing rules.
-Unknown, stale, or ambiguous state appears in diagnostics and the weekly report.
+Unknown, stale, or ambiguous state appears in diagnostics and the weekly report;
+stale or failed collection also triggers the configured monitoring rules.
+
+For `backup_stopped_share`, use exactly the report's seven-complete-day window and
+size basis. Compute `100 * stopped_bytes / total_successful_backup_bytes` for the
+selected job, across all its guests. Require complete task-query coverage, known
+sizes and known pre-backup state for each successful artifact. A zero denominator,
+unknown size/state or mixed size basis has no definitive percentage and must not
+produce a falsely precise volume alert. Report the missing coverage explicitly;
+monitoring rules remain independent. Failure alerts still cover failed backups.
+This volume threshold does not automatically disable or remove any backup job.
 
 Evaluate rules into incidents, then group by canonical entity and problem family:
-storage capacity, backup execution, guest availability, or service availability.
+storage capacity, backup execution, backup volume, guest availability, service
+availability, or monitoring.
 Thus a high pool percentage and a near fill date produce one message with both
 reasons; failed and overdue backups for one job also group together. Independent
 entities remain separate. Rule IDs, observed values and evidence times accompany
 the incident. Use the maximum cooldown of the contributing rules. Persist the
 last successful send time per group; changes to wording or triggering rules do
 not bypass it. A resolved/reopened incident still respects that timestamp.
+
+Group `data_stale` and `collection_failed` by their owning source in the monitoring
+family. A stale source, its stale entities and its consecutive failures produce
+one incident listing the affected subjects and reasons, not a notification per
+missing sample. If only one entity is stale, identify it in that source incident.
+An unrelated storage threshold or stopped-guest incident remains independently
+actionable. Retain the last valid timestamp, age, failing run count and configured
+thresholds in messages. Monitoring alerts use the same persistent outbox/cooldown
+as other rules; failed ntfy delivery must not mark them sent.
 
 Write a pending outbox item before sending an HTTP POST to the configured ntfy
 topic. Mark sent only after a successful response; retry transient failures with
@@ -248,13 +365,44 @@ success can still duplicate delivery: HTTP cannot guarantee exactly-once deliver
 without recipient support. Include a stable delivery ID in the message for
 diagnosis. No recovery notifications are planned in the first version.
 
+### External dead-man heartbeat
+
+When explicitly enabled, send one HTTPS POST to `heartbeat.url` after a successful
+scheduled pipeline run, with run ID and completion time, using bounded timeouts
+and retries. Optional authorization comes from the external token file, read only
+at delivery. Never log the full URL or authorization because real checker URLs may
+contain secret path segments; do not follow redirects with credentials.
+
+A run here means the complete collect/check/forecast/alert sequence, including any
+scheduled report, not an individual read-only CLI command. Success requires all
+required collectors and checks to complete and required notifications to be
+accepted. Insufficient forecasting history with a documented result is not a
+crash; a real service being down can still be valid telemetry successfully alerted
+on. Partial collection, stale required data, a crashed stage or failed delivery
+must not send a success ping. Standalone help, reports and demo runs cannot mask a
+stopped production collector by sending heartbeat success.
+
+The checker runs outside the monitored host/container, maintains its own timeout
+of the collection cadence plus a documented grace period, and notifies through an
+independent route when pings cease. Disabling the timer, stopping labwatch or losing
+the entire host must therefore be visible without local execution. Heartbeat
+delivery failure is an operational failure and withholds success; record it
+without recursively attempting another heartbeat. Heartbeat transport and external
+checker provisioning are future work; this change implements configuration only.
+
 ## Reports, timers, and tests
 
 `report` emits a Markdown summary for the preceding seven complete UTC days with
 an explicit start/end (exclusive) interval. Include collection coverage and
 quality failures, pool usage/rates/fill dates/confidence, backup outcomes and
-missing evidence, guest/service availability, GPU summaries, and alerts/delivery
-failures. Empty periods render an explicit no-data section. Sort output stably
+missing evidence, weekly backup bytes per guest and job, stopped-guest bytes and
+their share, guest/service availability, GPU summaries, monitoring incidents and
+alerts/delivery failures. Show disabled expected jobs/schedules and missing
+collection coverage, so deliberate disabling does not disappear from the summary.
+Present known volume separately from unknown-size tasks, unknown-state bytes and
+failed-task partial volume; label an incomplete share as unknown rather than zero.
+Show bytes and GiB (2^30 bytes), with an explicit size basis and UTC window.
+Empty periods render an explicit no-data section. Sort output stably
 and inject the clock for exact fixture comparisons.
 
 Deploy systemd oneshot units and timers after end-to-end testing: frequent
@@ -262,10 +410,13 @@ collection/pipeline runs and weekly reporting. Use an unprivileged service accou
 external config/secret files, a writable external data directory, and the same
 lock for overlapping schedules. Grant only the local telemetry access needed;
 the Proxmox token is read-only. Keep logs free of credentials and response bodies.
+Attempt monitoring alert delivery after failed stages; send a heartbeat only
+after a successful full run. Test those paths with injected I/O before deployment.
 
 All recorded responses are hand-authored synthetic recordings, never captured
 from an actual deployment. Fixtures include Proxmox JSON pages, backup inventories
 and success/failure/pending tasks; ZFS stdout; GPU CSV with unsupported fields;
+per-guest backup artifact sizes, historical running/stopped/unknown guest states;
 HTTP statuses/errors; and malformed, empty and partial inputs. A small fixture
 manifest states the request or command arguments, response/exit status, timestamps
 and expected records. Use only example.com, addresses in 192.0.2.0/24 and made-up
@@ -280,6 +431,47 @@ alerts against boundary times. Full-pipeline tests must never contact Proxmox,
 ntfy, local hardware, or any external service. No tests may silently skip a
 required missing dependency; stop and report it for coordinator installation.
 
+### Synthetic demo dataset and offline replay
+
+Ship `tests/fixtures/demo/` as a versioned, entirely synthetic dataset at the demo
+milestone. Assemble the individual collector fixtures into 28 days of recorded
+JSON/CSV/text responses and a fixed UTC replay manifest: expected requests/command
+arguments, response or failure, collection and observation times, and expected
+normalized records. The manifest declares a demo cadence matched by its config;
+coverage checks must not mistake a deliberately small daily dataset for missing
+15-minute production samples. No download, real capture or live server is needed.
+
+Include made-up nodes, running and stopped guests, a stopped monitoring container,
+two pools and configured services. One pool grows steadily to 89%; a service
+telemetry source has no valid sample for its last two days, including the effect
+of disabled collection schedules, with separate consecutive failed-run evidence.
+Include both successful and failed backup tasks, overlapping task pages, and
+backups of guests already stopped before the operation. For each of four synthetic
+weekly successful runs, use 938 GiB total: 582 GiB from stopped guests and 356 GiB
+from running guests (about 62% stopped). Record per-guest rows adding to those
+totals. A separate failed job avoids replacing the volume scenario with a failure
+case. Companion edge fixtures cover unknown sizes/state and zero weekly bytes.
+
+The planned `labwatch demo` command replays that manifest through the real
+collector interfaces, quality checks, Parquet/DuckDB pipeline, forecasting, rule
+evaluation and report rendering. Only clock, HTTP/subprocess I/O and delivery
+adapters are fake. Replay source omissions and failures explicitly, preserving
+coverage and run outcomes. Route all ntfy sends to an in-process recorder that
+returns synthetic success/failure responses; never use the configured topic.
+Force heartbeat delivery off, do not read deployment config or token files, and
+reject unexpected I/O. Use a new temporary directory for raw files, databases,
+alert state, `fake-ntfy.json` and `report.md`; print its location and retain the demo
+outputs for inspection. Tests clean their own temporary output directory.
+
+Acceptance is deterministic: the final report reproduces 938 GiB and about 62%
+stopped for the reference weekly job, identifies the failed backup and stopped
+monitoring guest, and explains the pool forecast and stale source. Fake ntfy
+contains storage, backup failure, stopped-guest, backup-volume and grouped
+monitoring incidents; a repeated evaluation inside cooldown sends no duplicates.
+Two isolated replays produce the same normalized outputs except temporary paths.
+The dataset and demo command are planned deliverables, not part of this config-only
+change. Heartbeat absence is tested separately with a simulated outside clock.
+
 `./check.sh` is the gate for every change: `python3 -m unittest discover` followed
 by a syntax check using `python3 -m compileall -q labwatch tests`. No downloads,
 package installs, daemon, real credentials or external services are required for
@@ -291,23 +483,27 @@ Each task includes tests and must pass `./check.sh` before handoff.
 
 | # | Small task | Acceptance check |
 | --- | --- | --- |
-| 1 | Design, CLI skeleton, package metadata and gate (this change) | Help lists all five commands; each stub fails explicitly; smoke test and syntax check pass |
-| 2 | Typed config and external secret loading | Parse example TOML; reject invalid thresholds/duplicate IDs; missing secrets fail without echoing values |
+| 1 | Design, CLI skeleton, package metadata and gate (done) | Help lists all five pipeline commands; each stub fails explicitly; smoke test and syntax check pass |
+| 2 | Typed config and external secret loading, including gap fixes (done) | Example parses into frozen types; all nine rule kinds validate references and parameters; heartbeat defaults off, enforces HTTPS and loads tokens lazily; errors never echo contents |
 | 3 | Collector contracts, envelopes and fixture transport | Fixed clock produces stable metadata; unexpected HTTP/subprocess requests fail offline |
 | 4 | Proxmox node, guest and storage collection | Synthetic responses yield expected typed records; auth errors, malformed bodies and partial responses are reported |
 | 5 | Proxmox tasks and backup inventory | Paginated/repeated tasks deduplicate; pending/success/failure and incomplete history coverage stay distinct |
-| 6 | ZFS collector | Synthetic numeric output parses; malformed output, unavailable binary and failed command have separate results |
-| 7 | GPU collector | Multi-GPU CSV and unsupported values parse; command timeout and no-device output are covered |
-| 8 | HTTP collector | Fake healthy, bad-status, timeout and TLS-error responses produce correct state/latency without network access |
-| 9 | Append-only Parquet storage (requires coordinator-provided duckdb) | Two runs append distinct files; interrupted temp writes are ignored; existing raw content stays byte-identical |
-| 10 | DuckDB clean rebuild and orchestration | Replaying identical raw data twice yields identical rows; partial run evidence and raw links survive |
-| 11 | Per-load quality gate and check command | Staleness, gaps, no rows, future time, NaN and >100% usage fail; downstream readers exclude invalid evidence |
-| 12 | Storage forecasts | Known linear series predicts the expected date; resize, insufficient, noisy, flat and declining series produce documented grades/reasons |
-| 13 | Rule evaluation and incident grouping | All six rule kinds pass boundary fixtures; overlapping pool/backup rules make one incident per problem; unknown evidence never fabricates failure |
-| 14 | Durable ntfy outbox and cooldown | Fake HTTP success/failure, restart, cooldown boundaries and lock contention verify retries and persisted suppression |
-| 15 | Weekly Markdown report | Fixed seven-day fixture matches expected sections/order; empty periods and missing quality evidence are explicit |
-| 16 | Complete CLI and scheduled deployment templates | Offline CLI sequence collects, checks, forecasts, alerts and reports in a temp directory; timer templates and documented external paths agree |
+| 6 | Per-guest backup artifact enrichment | Recorded task/backup responses produce byte sizes and historical guest state; parent totals are not counted twice; stale/future state, transient backup stops and unavailable sizes remain distinct |
+| 7 | ZFS collector | Synthetic numeric output parses; malformed output, unavailable binary and failed command have separate results |
+| 8 | GPU collector | Multi-GPU CSV and unsupported values parse; command timeout and no-device output are covered |
+| 9 | HTTP collector | Fake healthy, bad-status, timeout and TLS-error responses produce correct state/latency without network access |
+| 10 | Append-only Parquet storage (requires coordinator-provided duckdb) | Two runs append distinct files; interrupted temp writes are ignored; existing raw content stays byte-identical |
+| 11 | DuckDB clean rebuild and orchestration | Identical raw replays produce identical rows and weekly per-guest backup aggregates; partial source outcomes and raw links survive; byte bases are not mixed |
+| 12 | Per-load quality gate and check command | Staleness, gaps, no rows, future time, NaN and >100% usage fail; downstream readers exclude invalid evidence while retaining monitoring failures |
+| 13 | Storage forecasts | Known linear series predicts the expected date; resize, insufficient, noisy, flat and declining series produce documented grades/reasons |
+| 14 | Domain rule evaluation and incident grouping | Original six kinds plus backup_stopped_share pass boundaries; known stopped volume triggers, unknown/zero/mixed-basis volume does not; overlapping domain rules group correctly |
+| 15 | Monitoring rule evaluation | Two-day stale data and consecutive failures trigger one monitoring incident per source; source freshness cannot hide missing entities; startup grace, failures interrupted by success, restart and disabled-source cases pass |
+| 16 | Durable ntfy outbox and cooldown | Fake HTTP success/failure, restart, cooldown boundaries and lock contention verify retries and persisted suppression, including monitoring incidents |
+| 17 | Optional external heartbeat delivery | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
+| 18 | Weekly Markdown report | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
+| 19 | Complete pipeline runner and scheduled deployment templates | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
+| 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces 89% pool, two-day stale source, failed backup and 938 GiB/about 62% stopped share; cooldown and repeatability checks pass without network or secrets |
 
-After task 16, the coordinator can separately validate deployment with locally
+After task 20, the coordinator can separately validate deployment with locally
 provisioned dependencies and configuration. Worker acceptance remains entirely
 synthetic and offline.

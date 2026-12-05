@@ -4,7 +4,8 @@
 
 - Read README.md and AGENTS.md; this status file was absent and is now created.
 - Added docs/DESIGN.md covering architecture, data model, collector contracts,
-  alert rules, synthetic fixture testing, dependencies and 16 acceptance milestones.
+  alert rules, synthetic fixture testing and dependencies; the amended plan now
+  contains 20 acceptance milestones.
 - Added a standard-library package skeleton with five CLI subcommands, module
   execution and console entry-point metadata. Commands explicitly report that
   they are not implemented; help is usable.
@@ -28,12 +29,29 @@
   immutability, secret loading and safe errors, plus CLI behavior.
 - Verified milestone 2 with `./check.sh`: all 18 tests and syntax compilation
   pass on Python 3.12.3.
+- Closed the three design gaps: stale/failed telemetry alerts in the monitoring
+  family and an independent external dead-man heartbeat; per-task/per-guest backup
+  size and historical guest state with weekly stopped-volume reporting; and a
+  planned 28-day synthetic demo dataset plus offline replay to fake ntfy.
+- Extended configuration only with `data_stale` (`max_age_seconds`),
+  `collection_failed` (`consecutive_failures`) and `backup_stopped_share`
+  (`threshold_percent`). New kinds validate their parameters and configured
+  source/entity/job references, including disabled-source rejection.
+- Added optional frozen heartbeat config with HTTPS validation and a lazy optional
+  token-file reference. Missing configuration defaults off; example delivery is
+  explicitly disabled. No heartbeat transport or new CLI behavior was implemented.
+- Updated synthetic fixtures and config tests for new kinds, boundary values,
+  invalid references, optional/disabled heartbeat and safe lazy token loading.
+- Verified the gap/config amendment with `./check.sh`: all 24 tests and syntax
+  compilation pass. `git diff --check` is clean; no dependencies were added.
 
 ## Next
 
 - Implement milestone 3: collector contracts, envelopes and injected fixture I/O.
 - Follow the remaining small tasks in docs/DESIGN.md; production collectors,
-  storage, checks, forecasting, delivery, reporting and timers are not implemented.
+  storage, checks, forecasting, rule evaluation, delivery, reporting and timers
+  are not implemented. Backup volume extraction/aggregation, heartbeat delivery,
+  the synthetic multi-week demo dataset and `labwatch demo` are also planned only.
 
 ## Blocked
 

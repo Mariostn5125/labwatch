@@ -44,6 +44,13 @@ topic = "sample-topic"
 # Optional authorization is also kept in an external file.
 token_file = "/etc/labwatch/ntfy-token"
 
+[heartbeat]
+# Optional external dead-man checker; delivery is off until explicitly enabled.
+enabled = false
+url = "https://example.com/heartbeat"
+# Optional authorization, loaded only when sending an enabled heartbeat.
+# token_file = "/etc/labwatch/heartbeat-token"
+
 [[alerts]]
 id = "pool-pressure"
 kind = "pool_usage"
@@ -82,3 +89,27 @@ id = "service-state"
 kind = "service_down"
 entity = "sample-service"
 cooldown_seconds = 3600
+
+[[alerts]]
+id = "telemetry-stale"
+kind = "data_stale"
+# Source IDs: source/proxmox, source/zfs, source/gpu, source/http (when enabled).
+# This kind also accepts a configured node, guest, pool, backup job, or service ID.
+entity = "source/proxmox"
+max_age_seconds = 1800
+cooldown_seconds = 3600
+
+[[alerts]]
+id = "collection-failures"
+kind = "collection_failed"
+entity = "source/proxmox"
+consecutive_failures = 3
+cooldown_seconds = 3600
+
+# Optional volume rule: remove this entry to disable it.
+[[alerts]]
+id = "stopped-backup-volume"
+kind = "backup_stopped_share"
+entity = "sample-backup"
+threshold_percent = 60.0
+cooldown_seconds = 604800

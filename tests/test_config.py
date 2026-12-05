@@ -61,7 +61,70 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(config.alerts[0].threshold_percent, 85.0)
                 self.assertEqual(config.alerts[1].within_days, 14)
                 self.assertEqual(config.alerts[3].missing_days, 2)
+                self.assertEqual(config.alerts[6].max_age_seconds, 1800)
+                self.assertEqual(config.alerts[7].consecutive_failures, 3)
+                self.assertEqual(config.alerts[8].threshold_percent, 60.0)
                 verify_frozen(config)
+
+    def test_heartbeat_is_optional_and_example_delivery_is_disabled(self) -> None:
+        example = load_config(ROOT / "config.example.toml")
+        self.assertFalse(example.heartbeat.enabled)
+        self.assertEqual(example.heartbeat.url, "https://example.com/heartbeat")
+        self.assertIsNone(example.heartbeat.token_file)
+        fixture = load_config(FIXTURES / "config.toml")
+        self.assertTrue(fixture.heartbeat.enabled)
+        self.assertIsNone(fixture.heartbeat.token_file)
+        without_heartbeat = self.source.replace(
+            '[heartbeat]\nenabled = true\nurl = "https://example.com/heartbeat"\n', "",
+        )
+        config = self.load_text(without_heartbeat)
+        self.assertFalse(config.heartbeat.enabled)
+        self.assertIsNone(config.heartbeat.url)
+        self.assertIsNone(config.heartbeat.token_file)
+        config = self.load_text(without_heartbeat + "\n[heartbeat]\nenabled = false\n")
+        self.assertFalse(config.heartbeat.enabled)
+        self.assertIsNone(config.heartbeat.url)
+
+    def test_heartbeat_optional_secret_is_lazy_and_relative(self) -> None:
+        text = self.changed("[heartbeat]", '[heartbeat]\ntoken_file = "heartbeat-secret.txt"')
+        # Loading an enabled endpoint still performs no secret or network I/O.
+        with patch.object(Path, "read_text", side_effect=AssertionError("unexpected secret read")), \
+                patch.object(Path, "stat", side_effect=AssertionError("unexpected stat")):
+            config = self.load_text(text)
+        secret = config.heartbeat.token_file
+        self.assertIsInstance(secret, SecretFile)
+        assert secret is not None
+        self.assertEqual(secret.path, self.config_path.parent / "heartbeat-secret.txt")
+        with self.assertRaises(ConfigError) as caught:
+            secret.read()
+        self.assertIn(str(secret.path), str(caught.exception))
+        secret.path.write_text("synthetic heartbeat sample\n", encoding="utf-8")
+        self.assertEqual(secret.read(), "synthetic heartbeat sample")
+        self.assertNotIn("synthetic heartbeat sample", repr(config))
+        with patch.object(Path, "read_text", side_effect=PermissionError("synthetic private marker")):
+            with self.assertRaises(ConfigError) as caught:
+                secret.read()
+        self.assertIn(str(secret.path), str(caught.exception))
+        self.assertNotIn("synthetic private marker", str(caught.exception))
+
+    def test_heartbeat_requires_valid_fields_even_when_disabled(self) -> None:
+        for enabled in ("true", "false"):
+            source = self.changed("[heartbeat]\nenabled = true", f"[heartbeat]\nenabled = {enabled}")
+            for url in ('"http://example.com/heartbeat"', '"https:///heartbeat"', '""', '1'):
+                with self.subTest(enabled=enabled, url=url):
+                    self.assert_rejected(source.replace('"https://example.com/heartbeat"', url), "heartbeat.url")
+            for token_file in ('""', "true", '"bad\\u0000path"'):
+                with self.subTest(enabled=enabled, token_file=token_file):
+                    self.assert_rejected(source.replace("[heartbeat]", f"[heartbeat]\ntoken_file = {token_file}"), "heartbeat.token_file")
+        for value in ("0", '"false"', "[]"):
+            with self.subTest(value=value):
+                self.assert_rejected(self.changed("[heartbeat]\nenabled = true", f"[heartbeat]\nenabled = {value}"), "heartbeat.enabled")
+        self.assert_rejected(self.changed("[heartbeat]", "[[heartbeat]]"), "heartbeat: expected a table")
+        disabled_with_orphan_token = self.source.replace(
+            '[heartbeat]\nenabled = true\nurl = "https://example.com/heartbeat"',
+            '[heartbeat]\nenabled = false\ntoken_file = "sample-secret.txt"',
+        )
+        self.assert_rejected(disabled_with_orphan_token, "heartbeat: missing required fields: url")
 
     def test_paths_and_optional_ntfy_secret(self) -> None:
         config = load_config(FIXTURES / "config.toml")
@@ -171,7 +234,8 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(config.alerts[0].threshold_percent, float(value))
 
     def test_malformed_urls_and_https_requirements(self) -> None:
-        valid_urls = ('"https://example.com:8006"', '"https://example.com"', '"http://192.0.2.10/health"')
+        valid_urls = ('"https://example.com:8006"', '"https://example.com"',
+                      '"http://192.0.2.10/health"', '"https://example.com/heartbeat"')
         invalid_urls = (
             "", "example.com", "https:///health", "https://", "ftp://example.com",
             "https://example.com:bad", "https://example.com:70000", "https://example.com:0",
@@ -184,11 +248,71 @@ class ConfigTest(unittest.TestCase):
             for value in invalid_urls:
                 with self.subTest(original=original, value=value):
                     self.assert_rejected(self.changed(original, json.dumps(value)), "URL|controls|nonempty")
-        for original in valid_urls[:2]:
+        for original in (valid_urls[0], valid_urls[1], valid_urls[3]):
             with self.subTest(original=original):
                 self.assert_rejected(self.changed(original, '"http://example.com"'), "HTTPS URL")
         config = self.load_text(self.changed(valid_urls[2], '"https://example.com/health?detail=1"'))
         self.assertEqual(config.services[0].url, "https://example.com/health?detail=1")
+
+    def test_new_rules_reject_bad_and_unrelated_parameters(self) -> None:
+        for old, key in (
+            ('kind = "data_stale"\nentity = "source/proxmox"\nmax_age_seconds = 1800', "max_age_seconds"),
+            ('kind = "collection_failed"\nentity = "source/proxmox"\nconsecutive_failures = 3', "consecutive_failures"),
+        ):
+            prefix = old.rsplit("\n", 1)[0]
+            for value in ("0", "-1", "true", '"3"', "1.5", "nan", "inf"):
+                with self.subTest(key=key, value=value):
+                    self.assert_rejected(self.changed(old, f"{prefix}\n{key} = {value}"), rf"{key}: expected a positive integer")
+            config = self.load_text(self.changed(old, f"{prefix}\n{key} = 1"))
+            rule = next(rule for rule in config.alerts if getattr(rule, key) is not None)
+            self.assertEqual(getattr(rule, key), 1)
+        for kind in ("data_stale", "collection_failed", "backup_stopped_share"):
+            with self.subTest(kind=kind):
+                self.assert_rejected(self.changed(f'kind = "{kind}"', f'kind = "{kind}"\nwithin_days = 7'), "unknown keys")
+        for value in ("-0.1", "100.1", "nan", "inf", "-inf", "true", '"60"', "[]"):
+            with self.subTest(value=value):
+                self.assert_rejected(self.changed("threshold_percent = 60.0", f"threshold_percent = {value}"), "threshold_percent")
+        for value in (0, 100):
+            config = self.load_text(self.changed("threshold_percent = 60.0", f"threshold_percent = {value}"))
+            self.assertEqual(config.alerts[-1].threshold_percent, float(value))
+
+    def test_monitoring_source_and_entity_references(self) -> None:
+        stale = 'kind = "data_stale"\nentity = "source/proxmox"'
+        failed = 'kind = "collection_failed"\nentity = "source/proxmox"'
+        sources = ("source/proxmox", "source/zfs", "source/http")
+        entities = ("sample-node", "sample-node/qemu/101", "sample-node/storage/sample-pool",
+                    "zfs/sample-pool", "sample-service", "sample-backup")
+        for entity in sources + entities:
+            with self.subTest(kind="data_stale", entity=entity):
+                config = self.load_text(self.changed(stale, f'kind = "data_stale"\nentity = "{entity}"'))
+                self.assertEqual(config.alerts[6].entity, entity)
+        for entity in sources:
+            with self.subTest(kind="collection_failed", entity=entity):
+                config = self.load_text(self.changed(failed, f'kind = "collection_failed"\nentity = "{entity}"'))
+                self.assertEqual(config.alerts[7].entity, entity)
+        for entity in entities + ("source/missing", "source/gpu"):
+            with self.subTest(kind="collection_failed", invalid=entity):
+                self.assert_rejected(self.changed(failed, f'kind = "collection_failed"\nentity = "{entity}"'), "no configured entity")
+        for original, kind in ((stale, "data_stale"), (failed, "collection_failed")):
+            gpu = self.changed(original, f'kind = "{kind}"\nentity = "source/gpu"')
+            self.assert_rejected(gpu, "no configured entity")
+            self.load_text(gpu.replace("[gpu]\nenabled = false", "[gpu]\nenabled = true"))
+            zfs = self.changed(original, f'kind = "{kind}"\nentity = "source/zfs"')
+            self.assert_rejected(zfs.replace("[zfs]\nenabled = true", "[zfs]\nenabled = false"), "no configured entity")
+            http = self.changed(original, f'kind = "{kind}"\nentity = "source/http"')
+            http = re.sub(r"\[\[services\]\]\n.*?(?=\n\[)", "", http, flags=re.DOTALL)
+            http = re.sub(r'\[\[alerts\]\]\nid = "service-state"\n.*?(?=\n\[)', "", http, flags=re.DOTALL)
+            self.assert_rejected("services = []\n" + http, "no configured entity")
+        self.assert_rejected(self.changed(stale, 'kind = "data_stale"\nentity = "zfs/sample-pool"').replace(
+            "[zfs]\nenabled = true", "[zfs]\nenabled = false"), "no configured entity")
+
+    def test_backup_share_rule_is_optional_and_requires_a_backup_job(self) -> None:
+        prefix = 'kind = "backup_stopped_share"\nentity = "sample-backup"'
+        for entity in ("sample-service", "sample-node", "source/proxmox", "sample-node/storage/sample-pool"):
+            with self.subTest(entity=entity):
+                self.assert_rejected(self.changed(prefix, f'kind = "backup_stopped_share"\nentity = "{entity}"'), "no configured entity")
+        config = self.load_text(self.source.split('[[alerts]]\nid = "stopped-backup-volume"', 1)[0])
+        self.assertNotIn(AlertKind.BACKUP_STOPPED_SHARE, {rule.kind for rule in config.alerts})
 
     def test_each_alert_requires_an_entity_of_the_correct_kind(self) -> None:
         matches = list(re.finditer(r'^entity = ".+"$', self.source, flags=re.MULTILINE))

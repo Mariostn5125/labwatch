@@ -1,7 +1,8 @@
 """Strict TOML configuration and lazy external secrets, using only the stdlib.
 
-All sections and their fields are required except ntfy.token_file; each alert
-kind selects its own required parameter. Lists may be empty. Relative file/directory
+All sections are required except heartbeat (disabled when absent). Authorization
+files for ntfy and heartbeat are optional; each alert kind selects its required
+parameter. Lists may be empty. Relative file/directory
 paths are relative to the config file, never to the invoking working directory.
 Proxmox storage IDs are node/storage/pool; local ZFS IDs are zfs/pool.
 """
@@ -93,6 +94,13 @@ class NtfyConfig:
     token_file: SecretFile | None
 
 
+@dataclass(frozen=True)
+class HeartbeatConfig:
+    enabled: bool = False
+    url: str | None = None
+    token_file: SecretFile | None = None
+
+
 class AlertKind(StrEnum):
     POOL_USAGE = "pool_usage"
     POOL_FULL_WITHIN = "pool_full_within"
@@ -100,6 +108,9 @@ class AlertKind(StrEnum):
     BACKUP_MISSING = "backup_missing"
     GUEST_STOPPED = "guest_stopped"
     SERVICE_DOWN = "service_down"
+    DATA_STALE = "data_stale"
+    COLLECTION_FAILED = "collection_failed"
+    BACKUP_STOPPED_SHARE = "backup_stopped_share"
 
 
 @dataclass(frozen=True)
@@ -111,6 +122,8 @@ class AlertConfig:
     threshold_percent: float | None = None
     within_days: int | None = None
     missing_days: int | None = None
+    max_age_seconds: int | None = None
+    consecutive_failures: int | None = None
 
 
 @dataclass(frozen=True)
@@ -124,6 +137,7 @@ class Config:
     forecast: ForecastConfig
     ntfy: NtfyConfig
     alerts: tuple[AlertConfig, ...]
+    heartbeat: HeartbeatConfig = HeartbeatConfig()
 
 
 class _Table:
@@ -251,6 +265,18 @@ def _service(value: object, index: int) -> ServiceConfig:
     return ServiceConfig(table.identifier("id"), table.url("url", https=False), status)
 
 
+def _heartbeat(value: object, base_dir: Path) -> HeartbeatConfig:
+    table = _Table(value, "heartbeat", ("enabled",), ("url", "token_file"))
+    enabled = table.boolean("enabled")
+    if "url" not in table.values and (enabled or "token_file" in table.values):
+        raise ConfigError("heartbeat: missing required fields: url")
+    return HeartbeatConfig(
+        enabled=enabled,
+        url=table.url("url", https=True) if "url" in table.values else None,
+        token_file=SecretFile(table.path("token_file", base_dir)) if "token_file" in table.values else None,
+    )
+
+
 def _alert(value: object, index: int) -> AlertConfig:
     location = f"alerts[{index}]"
     if not isinstance(value, dict) or "kind" not in value:
@@ -263,10 +289,13 @@ def _alert(value: object, index: int) -> AlertConfig:
         AlertKind.POOL_USAGE: ("threshold_percent",),
         AlertKind.POOL_FULL_WITHIN: ("within_days",),
         AlertKind.BACKUP_MISSING: ("missing_days",),
+        AlertKind.DATA_STALE: ("max_age_seconds",),
+        AlertKind.COLLECTION_FAILED: ("consecutive_failures",),
+        AlertKind.BACKUP_STOPPED_SHARE: ("threshold_percent",),
     }.get(kind, ())
     table = _Table(value, location, ("id", "kind", "entity", "cooldown_seconds") + parameter)
     threshold: float | None = None
-    if kind == AlertKind.POOL_USAGE:
+    if kind in (AlertKind.POOL_USAGE, AlertKind.BACKUP_STOPPED_SHARE):
         number = table.values["threshold_percent"]
         if type(number) not in (int, float) or not 0 <= number <= 100 or not math.isfinite(number):
             raise ConfigError(f"{location}.threshold_percent: expected a finite percentage from 0 to 100")
@@ -276,6 +305,8 @@ def _alert(value: object, index: int) -> AlertConfig:
         cooldown_seconds=table.positive("cooldown_seconds"), threshold_percent=threshold,
         within_days=table.positive("within_days") if kind == AlertKind.POOL_FULL_WITHIN else None,
         missing_days=table.positive("missing_days") if kind == AlertKind.BACKUP_MISSING else None,
+        max_age_seconds=table.positive("max_age_seconds") if kind == AlertKind.DATA_STALE else None,
+        consecutive_failures=table.positive("consecutive_failures") if kind == AlertKind.COLLECTION_FAILED else None,
     )
 
 
@@ -291,6 +322,20 @@ def _validate_references(config: Config) -> None:
                     or parts[1] not in kinds or not _is_identifier(parts[2])):
                 raise ConfigError(f"proxmox.{field}: expected configured-node/resource-kind/id")
     pools = set(proxmox.storage_pools) | {f"zfs/{pool}" for pool in config.zfs.pools}
+    # Source IDs describe configured collectors, never dynamically discovered data.
+    sources = {"source/proxmox"}
+    monitored_entities = (
+        set(proxmox.nodes) | set(proxmox.expected_running_guests)
+        | set(proxmox.storage_pools) | set(proxmox.backup_jobs)
+        | {service.id for service in config.services}
+    )
+    if config.zfs.enabled:
+        sources.add("source/zfs")
+        monitored_entities.update(f"zfs/{pool}" for pool in config.zfs.pools)
+    if config.gpu.enabled:
+        sources.add("source/gpu")
+    if config.services:
+        sources.add("source/http")
     entities_by_kind = {
         AlertKind.POOL_USAGE: pools,
         AlertKind.POOL_FULL_WITHIN: pools,
@@ -298,6 +343,9 @@ def _validate_references(config: Config) -> None:
         AlertKind.BACKUP_MISSING: set(proxmox.backup_jobs),
         AlertKind.GUEST_STOPPED: set(proxmox.expected_running_guests),
         AlertKind.SERVICE_DOWN: {service.id for service in config.services},
+        AlertKind.DATA_STALE: sources | monitored_entities,
+        AlertKind.COLLECTION_FAILED: sources,
+        AlertKind.BACKUP_STOPPED_SHARE: set(proxmox.backup_jobs),
     }
     for index, alert in enumerate(config.alerts):
         if alert.entity not in entities_by_kind[alert.kind]:
@@ -315,7 +363,7 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"cannot read valid TOML configuration: {path}") from None
     root = _Table(document, "config", (
         "runtime", "proxmox", "zfs", "gpu", "services", "quality", "forecast", "ntfy", "alerts",
-    ))
+    ), ("heartbeat",))
     runtime = _Table(root.values["runtime"], "runtime", (
         "data_dir", "collection_interval_seconds", "http_timeout_seconds", "max_attempts",
     ))
@@ -356,6 +404,7 @@ def load_config(path: str | Path) -> Config:
             _alert(value, index)
             for index, value in enumerate(_records(root.values["alerts"], "alerts"))
         ),
+        heartbeat=_heartbeat(root.values["heartbeat"], path.parent) if "heartbeat" in root.values else HeartbeatConfig(),
     )
     if config.forecast.minimum_days > config.forecast.window_days:
         raise ConfigError("forecast.minimum_days: must not exceed window_days")

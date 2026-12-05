@@ -38,6 +38,10 @@ minimum_samples = 7
 base_url = "https://example.com"
 topic = "sample-topic"
 
+[heartbeat]
+enabled = true
+url = "https://example.com/heartbeat"
+
 [[alerts]]
 id = "pool-pressure"
 kind = "pool_usage"
@@ -76,3 +80,24 @@ id = "service-state"
 kind = "service_down"
 entity = "sample-service"
 cooldown_seconds = 3600
+
+[[alerts]]
+id = "telemetry-stale"
+kind = "data_stale"
+entity = "source/proxmox"
+max_age_seconds = 1800
+cooldown_seconds = 3600
+
+[[alerts]]
+id = "collection-failures"
+kind = "collection_failed"
+entity = "source/proxmox"
+consecutive_failures = 3
+cooldown_seconds = 3600
+
+[[alerts]]
+id = "stopped-backup-volume"
+kind = "backup_stopped_share"
+entity = "sample-backup"
+threshold_percent = 60.0
+cooldown_seconds = 604800
