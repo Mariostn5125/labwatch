@@ -211,18 +211,34 @@
 - Verified the GPU collector and ZFS fix with `./check.sh`. All 121 tests and
   syntax compilation passed. The new tests use hand-written synthetic fixtures
   and block live subprocesses and network access. No dependencies were added.
+- Completed milestone 9. `HTTPCollector` sends one unauthenticated GET per
+  configured service using the injected transport and configured HTTP timeout.
+  Probe requests disable redirects and set a 16 KiB response limit. The initial
+  status is compared with the configured expected status, including 3xx.
+- The collector emits `service_samples` under `source/http` keyed by service ID,
+  with expected and actual status, latency in milliseconds, health and error code.
+  Status mismatches, timeouts, TLS errors, DNS errors, connection errors and
+  oversized responses are valid down observations. Responses use transport
+  latency, while failures raised by the transport use elapsed time measured
+  with the injected clock.
+- Raw evidence includes probe metadata and response size when available. It
+  includes neither response bodies nor headers. A probe that cannot be evaluated
+  records a collection error, and samples from other services remain available.
+  An empty service list records an explicit skip and performs no requests.
+- Verified milestone 9 with `./check.sh`. All 130 tests and syntax compilation
+  passed offline. No dependencies were added.
 
 ## Next
 
-- Implement milestone 9: HTTP collection with injected service probe responses.
+- Implement milestone 10 once the coordinator provides the pinned DuckDB dependency.
 - Weekly backup aggregation remains milestone 11; no aggregation or reporting
   was added in milestone 6. Persisted historical guest samples will be supplied
   to enrichment by the later storage/orchestration work.
 - Cursor persistence/coverage aggregation and CLI execution wiring remain later
   milestones; callers currently provide history options and explicit bindings
   where the task API does not expose job identity.
-- Follow the remaining small tasks in docs/DESIGN.md; the remaining collectors,
-  storage, checks, forecasting, rule evaluation, delivery, reporting and timers
+- Follow the remaining small tasks in docs/DESIGN.md. Storage, checks, forecasting,
+  rule evaluation, delivery, reporting and timers
   are not implemented. Backup volume aggregation, heartbeat delivery,
   the synthetic multi-week demo dataset and `labwatch demo` are also planned only.
 

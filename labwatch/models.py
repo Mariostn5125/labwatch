@@ -17,6 +17,8 @@ class ParseStatus(StrEnum):
 class ErrorCode(StrEnum):
     TIMEOUT = "timeout"
     CONNECTION = "connection_error"
+    CONNECTION_REFUSED = "connection_refused"
+    DNS = "dns_error"
     TLS = "tls_error"
     AUTHENTICATION = "authentication_failed"
     HTTP_STATUS = "http_status"
