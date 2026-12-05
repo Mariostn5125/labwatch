@@ -1,0 +1,11 @@
+{
+  "data": [
+    {"n": 1, "t": "INFO: Starting Backup of VM 201 (lxc)"},
+    {"n": 2, "t": "INFO: Backup started at 1970-01-01T00:41:40+00:00"},
+    {"n": 3, "t": "INFO: backup mode: snapshot"},
+    {"n": 4, "t": "INFO: creating vzdump archive '/sample-backups/sample-201.tar.zst'"},
+    {"n": 5, "t": "INFO: archive file size: 1.5 KiB"},
+    {"n": 6, "t": "ERROR: Backup of VM 201 failed - synthetic failure"},
+    {"n": 7, "t": "INFO: Backup finished at 1970-01-01T00:45:00+00:00"}
+  ]
+}

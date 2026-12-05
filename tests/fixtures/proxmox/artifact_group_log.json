@@ -1,0 +1,23 @@
+{
+  "data": [
+    {"n": 1, "t": "INFO: Starting Backup of VM 101 (qemu)"},
+    {"n": 2, "t": "INFO: Backup started at 1970-01-01T00:33:20+00:00"},
+    {"n": 3, "t": "INFO: status = running"},
+    {"n": 4, "t": "INFO: backup mode: stop"},
+    {"n": 5, "t": "INFO: stopping virtual guest"},
+    {"n": 6, "t": "INFO: status = stopped"},
+    {"n": 7, "t": "INFO: creating vzdump archive '/sample-backups/sample-101.vma.zst'"},
+    {"n": 8, "t": "INFO: archive file size: 2 MiB"},
+    {"n": 9, "t": "INFO: Finished Backup of VM 101 (00:01:40)"},
+    {"n": 10, "t": "INFO: Backup finished at 1970-01-01T00:35:00+00:00"},
+    {"n": 11, "t": "INFO: Starting Backup of VM 102 (qemu)"},
+    {"n": 12, "t": "INFO: Backup started at 1970-01-01T00:36:40+00:00"},
+    {"n": 13, "t": "INFO: status = stopped"},
+    {"n": 14, "t": "INFO: backup mode: snapshot"},
+    {"n": 15, "t": "INFO: creating vzdump archive '/sample-backups/sample-102.vma.zst'"},
+    {"n": 16, "t": "INFO: Finished Backup of VM 102 (00:01:40)"},
+    {"n": 17, "t": "INFO: Backup finished at 1970-01-01T00:38:20+00:00"},
+    {"n": 18, "t": "INFO: archive file size: 64 MiB"},
+    {"n": 19, "t": "INFO: Total backup size: 64 MiB"}
+  ]
+}

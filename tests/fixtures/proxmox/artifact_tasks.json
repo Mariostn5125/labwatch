@@ -1,0 +1,8 @@
+{
+  "data": [
+    {"upid": "sample-task-group", "type": "vzdump", "id": "", "starttime": 2000,
+     "endtime": 2400, "status": "OK", "jobid": "sample-backup"},
+    {"upid": "sample-task-partial", "type": "vzdump", "id": "201", "starttime": 2500,
+     "endtime": 2700, "status": "synthetic failure", "jobid": "sample-backup"}
+  ]
+}

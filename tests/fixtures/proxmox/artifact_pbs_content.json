@@ -1,0 +1,6 @@
+{
+  "data": [
+    {"content": "backup", "volid": "sample-pool:vm/101/1970-01-01T00:33:20Z", "vmid": 101,
+     "format": "pbs-vm", "size": 8388608, "ctime": 2000}
+  ]
+}

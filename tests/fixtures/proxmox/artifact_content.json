@@ -1,0 +1,12 @@
+{
+  "data": [
+    {"content": "backup", "volid": "sample-pool:backup/sample-101.vma.zst", "vmid": 101,
+     "format": "vma.zst", "size": 2097168, "ctime": 2000},
+    {"content": "backup", "volid": "sample-pool:backup/sample-102.vma.zst", "vmid": 102,
+     "format": "vma.zst", "size": 0, "ctime": 2200},
+    {"content": "backup", "volid": "sample-pool:backup/sample-unrelated-101.vma.zst", "vmid": 101,
+     "format": "vma.zst", "size": 9999, "ctime": 2000},
+    {"content": "backup", "volid": "sample-pool:backup/sample-201.tar.zst", "vmid": 201,
+     "format": "tar.zst", "ctime": 2500}
+  ]
+}

@@ -22,8 +22,8 @@ Coverage applies ONLY to the queried interval, not earlier cursor history.
 Backup attribution requires an explicit jobid/job-id/job_id in source metadata or
 a supplied TaskJobBinding from trusted task metadata. Ordinary task listings may
 not expose job identity. A unique VM/time/schedule candidate is NOT proof of a job;
-absent, conflicting and ambiguous identities stay unknown. No detail/log endpoint
-or backup-size collection is implemented here. Cursor proposals are withheld for
+absent, conflicting and ambiguous identities stay unknown. Optional BackupEnrichment
+reads task logs and backup content metadata (see proxmox_backups). Cursor proposals are withheld for
 incomplete scans and pending/unknown tasks, so an unfinished task is revisited.
 
 401/403 and unavailable/invalid token files yield AUTHENTICATION; other non-200
@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 import json
 import math
 import re
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote, urlencode
 
 from labwatch.config import ConfigError
@@ -60,6 +60,9 @@ from labwatch.models import (
 SOURCE_ID = "source/proxmox"
 COLLECTOR = "proxmox"
 ENDPOINTS = ("status", "qemu", "lxc", "storage")
+
+if TYPE_CHECKING:
+    from labwatch.collectors.proxmox_backups import BackupEnrichment
 
 
 class ParseError(ValueError):
@@ -635,8 +638,11 @@ class ProxmoxCollector:
     """Authentication is read once per call; history options contain no credentials."""
 
     history: TaskHistory | None = None
+    backups: "BackupEnrichment | None" = None
 
     def collect(self, context: CollectionContext) -> CollectionResult:
+        if self.backups is not None and self.history is None:
+            raise ValueError("backup enrichment requires task history")
         started_at = context.clock.now()
         config = context.config.proxmox
         windows = self.history.windows(config.nodes, started_at) if self.history is not None else {}
@@ -724,4 +730,15 @@ class ProxmoxCollector:
             envelopes.extend(history.envelopes)
             observations.extend(history.observations)
             errors.extend(history.errors)
+        if self.backups is not None:
+            from labwatch.collectors.proxmox_backups import collect_backup_artifacts
+
+            backups = collect_backup_artifacts(
+                context, authorization, base_url, self.backups, tuple(observations), len(envelopes),
+            )
+            expected.update(backups.expected)
+            received.update(backups.received)
+            envelopes.extend(backups.envelopes)
+            observations.extend(backups.observations)
+            errors.extend(backups.errors)
         return finish()

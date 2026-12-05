@@ -110,17 +110,55 @@
   coverage, failed requests and credential exclusion. No new dependencies.
 - Verified milestone 5 with `./check.sh`: all 63 tests and syntax compilation
   pass; `git diff --check` is clean.
+- Completed milestone 6 through
+  `ProxmoxCollector(history=TaskHistory(...), backups=BackupEnrichment(...))`.
+  The new `proxmox_backups` module separates pure log/metadata parsers and
+  attribution from injected HTTP I/O. Enrichment requires history; inventory-only
+  and history-only callers keep their existing request behavior.
+- Enrichment reads bounded, numbered task-log pages and backup content metadata
+  once per configured storage pool on nodes with backup tasks. Repeated log lines
+  deduplicate; conflicts, gaps, page limits, malformed responses and failed
+  requests yield partial source outcomes while retaining other task results.
+- `backup_artifact` observations feed the planned `backup_artifacts` table with
+  stable task/guest/archive identity and raw task, size and state evidence links.
+  Exact archive identity associates metadata; guest/time similarity alone does
+  not. Conflicting metadata or repeated ambiguous guest sections stay unknown.
+  Parent totals are ignored and never become additional guest artifacts.
+- Byte sizes are integers, with archive/logical basis, source units and explicit
+  unknown reasons. Exact metadata takes precedence over rounded log sizes;
+  transfer-only counters never substitute for artifact size. Zero remains known.
+  `volume_category` separates successful, partial (failed/pending) and unknown
+  measurements; later aggregations must filter it and keep size bases separate.
+- State prefers explicit preflight task evidence before backup mode/actions;
+  temporary stop-mode transitions do not establish an already switched-off guest.
+  Otherwise caller-supplied historical guest observations must match source,
+  node, kind and ID, precede backup start and satisfy `quality.max_age_seconds`.
+  Stale, later, future, ambiguous and unavailable evidence remains unknown with
+  a reason; current inventory is never substituted for past state.
+- Log timestamps require an explicit offset and normalize to UTC. Unsupported
+  log forms and timestamps without offsets remain unknown rather than assuming
+  the collector's timezone. Incomplete logs cannot establish preflight state or
+  successful volume. Guest and parent-task times remain separate.
+- Added hand-written synthetic multi-guest, failed-container and PBS responses,
+  plus 21 offline tests for attribution, provenance, sizes, state boundaries,
+  partial collection, pagination and credential redaction. Tests block live
+  sockets and subprocesses; authentication is still read once per call and never
+  retained in results or collector repr. No new dependencies or installations.
+- Verified milestone 6 with `./check.sh`: all 84 tests and syntax compilation
+  pass; `git diff --check` is clean.
 
 ## Next
 
-- Implement milestone 6: per-guest backup artifact sizes and historical guest
-  state. No backup-size extraction was added in milestone 5.
+- Implement milestone 7: ZFS collection from injected synthetic numeric output.
+- Weekly backup aggregation remains milestone 11; no aggregation or reporting
+  was added in milestone 6. Persisted historical guest samples will be supplied
+  to enrichment by the later storage/orchestration work.
 - Cursor persistence/coverage aggregation and CLI execution wiring remain later
   milestones; callers currently provide history options and explicit bindings
   where the task API does not expose job identity.
 - Follow the remaining small tasks in docs/DESIGN.md; the remaining collectors,
   storage, checks, forecasting, rule evaluation, delivery, reporting and timers
-  are not implemented. Backup volume extraction/aggregation, heartbeat delivery,
+  are not implemented. Backup volume aggregation, heartbeat delivery,
   the synthetic multi-week demo dataset and `labwatch demo` are also planned only.
 
 ## Blocked
