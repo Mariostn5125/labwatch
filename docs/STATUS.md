@@ -60,16 +60,36 @@
   remains available as evidence. Error records contain codes, not exception text.
 - Added offline tests for protocol injection, deterministic metadata, UTC and
   provenance checks, source outcomes, strict replay and credential exclusion.
-  Tests block live socket/subprocess operations. No concrete collector was added.
+  Tests block live socket/subprocess operations. No concrete collector was added
+  in milestone 3.
 - Verified milestone 3 with `./check.sh`: all 35 tests and syntax compilation
   pass; `git diff --check` is clean. No new dependencies or installations.
+- Completed milestone 4: a stateless Proxmox collector issues exactly one injected
+  GET for each configured node's status, QEMU, LXC and storage inventory endpoints.
+  It reads the full PVEAPIToken authorization value lazily once per collection call
+  and retains no credentials on the collector. No tasks, backups or writes occur.
+- Added pure parsers returning typed observations with byte quantities, CPU
+  percentages, guest states and storage availability. Invalid JSON, required-field
+  failures and impossible values produce INVALID_RESPONSE; 401/403 produce
+  AUTHENTICATION; other non-200 responses produce HTTP_STATUS. Transport failures
+  retain their typed codes. Missing configured guests/pools produce INCOMPLETE.
+- Source coverage tracks each endpoint independently. Failed endpoints/nodes keep
+  successful observations from the rest; invalid inventory rows do not claim
+  complete coverage. Stopped guests with absent runtime metrics retain unknowns.
+- Added hand-written synthetic API responses and offline tests for parsing,
+  multiple nodes, partial/failure outcomes, lazy credential rotation and redaction
+  from envelopes, observations, errors and repr. No live requests are made.
+- Generalized the motivating incident description and replaced its quoted figures
+  with clearly made-up demo values: an 87% pool, 36-hour staleness and 720 GiB of
+  weekly backups with 55% stopped volume (216 + 180 GiB stopped; 324 GiB running).
+- Verified milestone 4 with `./check.sh`: all 46 tests and syntax compilation
+  pass; `git diff --check` is clean. No dependencies were added or installed.
 
 ## Next
 
-- Implement milestone 4: Proxmox node, guest and storage collection using the new
-  contracts and synthetic recorded responses. Pass originating requests or known
-  secret values to raw capture so echoed credentials are removed.
-- Follow the remaining small tasks in docs/DESIGN.md; production collectors,
+- Implement milestone 5: Proxmox task history and backup inventory using synthetic
+  recorded responses. The Proxmox collector is not yet wired to CLI execution.
+- Follow the remaining small tasks in docs/DESIGN.md; the remaining collectors,
   storage, checks, forecasting, rule evaluation, delivery, reporting and timers
   are not implemented. Backup volume extraction/aggregation, heartbeat delivery,
   the synthetic multi-week demo dataset and `labwatch demo` are also planned only.

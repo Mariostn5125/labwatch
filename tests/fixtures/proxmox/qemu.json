@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "vmid": 101,
+      "name": "sample-vm",
+      "status": "running",
+      "cpu": 0.5,
+      "mem": 1073741824,
+      "maxmem": 4294967296,
+      "uptime": 3600
+    },
+    {
+      "vmid": 102,
+      "name": "sample-off",
+      "status": "stopped",
+      "maxmem": 2147483648,
+      "uptime": 0
+    }
+  ]
+}

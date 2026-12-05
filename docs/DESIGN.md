@@ -33,11 +33,11 @@ state is never treated as healthy or as proof of a domain failure. Absence of fr
 valid evidence and recorded collector failures are themselves alertable monitoring
 problems, not just report diagnostics.
 
-The motivating regression scenario is a dashboard with health data two days old,
-a stopped monitoring container and disabled collection schedules, alongside a pool
-at 89% and weekly backups of about 938 GiB, roughly 62% from switched-off guests.
-Reproduce those conditions using synthetic data. Valid observations of the pool
-and stopped guest should alert independently, missing telemetry should produce a
+The motivating incident combines stale dashboard health data, a stopped monitoring
+container and disabled collection schedules with storage pressure and substantial
+backup volume from switched-off guests. Reproduce these failure modes using
+clearly made-up demo data. Valid observations of the pool and stopped guest should
+alert independently, missing telemetry should produce a
 monitoring alert, and absence of labwatch itself must be detected outside labwatch.
 Backup reporting must explain both total volume and its guest-state composition.
 
@@ -442,14 +442,15 @@ coverage checks must not mistake a deliberately small daily dataset for missing
 15-minute production samples. No download, real capture or live server is needed.
 
 Include made-up nodes, running and stopped guests, a stopped monitoring container,
-two pools and configured services. One pool grows steadily to 89%; a service
-telemetry source has no valid sample for its last two days, including the effect
-of disabled collection schedules, with separate consecutive failed-run evidence.
+two pools and configured services. These are made-up example quantities: one pool
+grows steadily to 87%; a service telemetry source is stale for 36 hours, including
+the effect of disabled collection schedules, with separate consecutive failed-run evidence.
 Include both successful and failed backup tasks, overlapping task pages, and
 backups of guests already stopped before the operation. For each of four synthetic
-weekly successful runs, use 938 GiB total: 582 GiB from stopped guests and 356 GiB
-from running guests (about 62% stopped). Record per-guest rows adding to those
-totals. A separate failed job avoids replacing the volume scenario with a failure
+weekly successful runs, use 720 GiB total: 396 GiB from stopped guests (216 GiB and
+180 GiB) and 324 GiB from a running guest (55% stopped). Record per-guest rows adding
+to those totals; set the demo share threshold to 50% so its optional volume rule
+triggers. A separate failed job avoids replacing the volume scenario with a failure
 case. Companion edge fixtures cover unknown sizes/state and zero weekly bytes.
 
 The planned `labwatch demo` command replays that manifest through the real
@@ -463,7 +464,7 @@ reject unexpected I/O. Use a new temporary directory for raw files, databases,
 alert state, `fake-ntfy.json` and `report.md`; print its location and retain the demo
 outputs for inspection. Tests clean their own temporary output directory.
 
-Acceptance is deterministic: the final report reproduces 938 GiB and about 62%
+Acceptance is deterministic: the final report reproduces the made-up 720 GiB and 55%
 stopped for the reference weekly job, identifies the failed backup and stopped
 monitoring guest, and explains the pool forecast and stale source. Fake ntfy
 contains storage, backup failure, stopped-guest, backup-volume and grouped
@@ -497,12 +498,12 @@ Each task includes tests and must pass `./check.sh` before handoff.
 | 12 | Per-load quality gate and check command | Staleness, gaps, no rows, future time, NaN and >100% usage fail; downstream readers exclude invalid evidence while retaining monitoring failures |
 | 13 | Storage forecasts | Known linear series predicts the expected date; resize, insufficient, noisy, flat and declining series produce documented grades/reasons |
 | 14 | Domain rule evaluation and incident grouping | Original six kinds plus backup_stopped_share pass boundaries; known stopped volume triggers, unknown/zero/mixed-basis volume does not; overlapping domain rules group correctly |
-| 15 | Monitoring rule evaluation | Two-day stale data and consecutive failures trigger one monitoring incident per source; source freshness cannot hide missing entities; startup grace, failures interrupted by success, restart and disabled-source cases pass |
+| 15 | Monitoring rule evaluation | Synthetic data stale for 36 hours and consecutive failures trigger one monitoring incident per source; source freshness cannot hide missing entities; startup grace, failures interrupted by success, restart and disabled-source cases pass |
 | 16 | Durable ntfy outbox and cooldown | Fake HTTP success/failure, restart, cooldown boundaries and lock contention verify retries and persisted suppression, including monitoring incidents |
 | 17 | Optional external heartbeat delivery | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
 | 18 | Weekly Markdown report | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
 | 19 | Complete pipeline runner and scheduled deployment templates | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
-| 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces 89% pool, two-day stale source, failed backup and 938 GiB/about 62% stopped share; cooldown and repeatability checks pass without network or secrets |
+| 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces the made-up 87% pool, 36-hour stale source, failed backup and 720 GiB/55% stopped share; cooldown and repeatability checks pass without network or secrets |
 
 After task 20, the coordinator can separately validate deployment with locally
 provisioned dependencies and configuration. Worker acceptance remains entirely

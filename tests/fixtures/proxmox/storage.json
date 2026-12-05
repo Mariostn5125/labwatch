@@ -1,0 +1,23 @@
+{
+  "data": [
+    {
+      "storage": "sample-pool",
+      "type": "zfspool",
+      "active": 1,
+      "enabled": 1,
+      "total": 1000,
+      "used": 870,
+      "avail": 130,
+      "used_fraction": 0.87
+    },
+    {
+      "storage": "sample-reserve",
+      "type": "dir",
+      "active": 0,
+      "enabled": 0,
+      "total": 0,
+      "used": 0,
+      "avail": 0
+    }
+  ]
+}

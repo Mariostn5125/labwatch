@@ -1,0 +1,22 @@
+{
+  "data": [
+    {
+      "vmid": 201,
+      "name": "sample-container",
+      "status": "running",
+      "cpu": 0.125,
+      "mem": 268435456,
+      "maxmem": 1073741824,
+      "uptime": 1800
+    },
+    {
+      "vmid": 202,
+      "name": "sample-idle",
+      "status": "stopped",
+      "cpu": 0,
+      "mem": 0,
+      "maxmem": 536870912,
+      "uptime": 0
+    }
+  ]
+}
