@@ -1,5 +1,5 @@
 # Synthetic deployment template. Copy outside this repository before editing.
-# This schema is planned; configuration loading is not implemented yet.
+# Load with --config; secret files are read only when an operation needs them.
 [runtime]
 data_dir = "/var/lib/labwatch"
 collection_interval_seconds = 900
@@ -12,10 +12,14 @@ base_url = "https://example.com:8006"
 token_file = "/etc/labwatch/proxmox-token"
 nodes = ["sample-node"]
 expected_running_guests = ["sample-node/qemu/101"]
+# Exact configured entities used by alert rules (not discovered by config loading).
+storage_pools = ["sample-node/storage/sample-pool"]
+backup_jobs = ["sample-backup"]
 
 [zfs]
 enabled = true
 pools = ["sample-pool"]
+# Local ZFS alert entities use zfs/<pool>; these are distinct from Proxmox storage.
 
 [gpu]
 enabled = true

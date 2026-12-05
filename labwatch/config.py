@@ -1,0 +1,367 @@
+"""Strict TOML configuration and lazy external secrets, using only the stdlib.
+
+All sections and their fields are required except ntfy.token_file; each alert
+kind selects its own required parameter. Lists may be empty. Relative file/directory
+paths are relative to the config file, never to the invoking working directory.
+Proxmox storage IDs are node/storage/pool; local ZFS IDs are zfs/pool.
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+import ipaddress
+import math
+from pathlib import Path
+import re
+import tomllib
+from urllib.parse import urlsplit
+
+
+class ConfigError(ValueError):
+    """Invalid configuration or unavailable external secret; safe to display."""
+
+
+@dataclass(frozen=True)
+class SecretFile:
+    """A secret reference; no file access or cached secret until read() is called."""
+
+    path: Path
+
+    def read(self) -> str:
+        """Read one nonempty UTF-8 header value without exposing errors' contents."""
+        try:
+            value = self.path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError, ValueError):
+            raise ConfigError(f"cannot read token file: {self.path}") from None
+        if not value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ConfigError(f"invalid token file: {self.path}") from None
+        return value
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    data_dir: Path
+    collection_interval_seconds: int
+    http_timeout_seconds: int
+    max_attempts: int
+
+
+@dataclass(frozen=True)
+class ProxmoxConfig:
+    base_url: str
+    token_file: SecretFile
+    nodes: tuple[str, ...]
+    expected_running_guests: tuple[str, ...]
+    storage_pools: tuple[str, ...]
+    backup_jobs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ZFSConfig:
+    enabled: bool
+    pools: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GPUConfig:
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class ServiceConfig:
+    id: str
+    url: str
+    expected_status: int
+
+
+@dataclass(frozen=True)
+class QualityConfig:
+    max_age_seconds: int
+    max_gap_seconds: int
+
+
+@dataclass(frozen=True)
+class ForecastConfig:
+    window_days: int
+    minimum_days: int
+    minimum_samples: int
+
+
+@dataclass(frozen=True)
+class NtfyConfig:
+    base_url: str
+    topic: str
+    token_file: SecretFile | None
+
+
+class AlertKind(StrEnum):
+    POOL_USAGE = "pool_usage"
+    POOL_FULL_WITHIN = "pool_full_within"
+    BACKUP_FAILED = "backup_failed"
+    BACKUP_MISSING = "backup_missing"
+    GUEST_STOPPED = "guest_stopped"
+    SERVICE_DOWN = "service_down"
+
+
+@dataclass(frozen=True)
+class AlertConfig:
+    id: str
+    kind: AlertKind
+    entity: str
+    cooldown_seconds: int
+    threshold_percent: float | None = None
+    within_days: int | None = None
+    missing_days: int | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    runtime: RuntimeConfig
+    proxmox: ProxmoxConfig
+    zfs: ZFSConfig
+    gpu: GPUConfig
+    services: tuple[ServiceConfig, ...]
+    quality: QualityConfig
+    forecast: ForecastConfig
+    ntfy: NtfyConfig
+    alerts: tuple[AlertConfig, ...]
+
+
+class _Table:
+    """Validate shape and scalar types without echoing untrusted input values."""
+
+    def __init__(
+        self, value: object, location: str, required: tuple[str, ...],
+        optional: tuple[str, ...] = (),
+    ) -> None:
+        if not isinstance(value, dict):
+            raise ConfigError(f"{location}: expected a table")
+        if set(value) - set(required) - set(optional):
+            raise ConfigError(f"{location}: unknown keys")
+        missing = set(required) - set(value)
+        if missing:
+            raise ConfigError(f"{location}: missing required fields: {', '.join(sorted(missing))}")
+        self.values: dict[str, object] = value
+        self.location = location
+
+    def text(self, key: str) -> str:
+        value = self.values[key]
+        if not isinstance(value, str) or not value.strip() or any(
+            ord(char) < 32 or ord(char) == 127 for char in value
+        ):
+            raise ConfigError(f"{self.location}.{key}: expected a nonempty string without controls")
+        return value
+
+    def positive(self, key: str) -> int:
+        value = self.values[key]
+        if type(value) is not int or value <= 0:
+            raise ConfigError(f"{self.location}.{key}: expected a positive integer")
+        return value
+
+    def boolean(self, key: str) -> bool:
+        value = self.values[key]
+        if not isinstance(value, bool):
+            raise ConfigError(f"{self.location}.{key}: expected a boolean")
+        return value
+
+    def strings(self, key: str, *, simple_ids: bool = True) -> tuple[str, ...]:
+        value = self.values[key]
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ConfigError(f"{self.location}.{key}: expected an array of strings")
+        for item in value:
+            if not item or (simple_ids and not _is_identifier(item)):
+                raise ConfigError(f"{self.location}.{key}: invalid identifier")
+        if len(set(value)) != len(value):
+            raise ConfigError(f"{self.location}.{key}: duplicate identifiers")
+        return tuple(value)
+
+    def identifier(self, key: str) -> str:
+        value = self.text(key)
+        if not _is_identifier(value):
+            raise ConfigError(f"{self.location}.{key}: invalid identifier")
+        return value
+
+    def path(self, key: str, base_dir: Path) -> Path:
+        path = Path(self.text(key))
+        return path if path.is_absolute() else base_dir / path
+
+    def url(self, key: str, *, https: bool) -> str:
+        value = self.text(key)
+        try:
+            if any(char.isspace() or char in '\\<>"{}|^`' for char in value):
+                raise ValueError
+            if re.search(r"%(?![0-9a-fA-F]{2})", value):
+                raise ValueError
+            parts = urlsplit(value)
+            schemes = ("https",) if https else ("http", "https")
+            if parts.scheme not in schemes or not parts.hostname or parts.fragment:
+                raise ValueError
+            if parts.username is not None or parts.password is not None:
+                raise ValueError
+            authority_pattern = (
+                r"\[[^\[\]]+\](?::[0-9]+)?" if parts.netloc.startswith("[")
+                else r"[^:]+(?::[0-9]+)?"
+            )
+            if re.fullmatch(authority_pattern, parts.netloc) is None:
+                raise ValueError
+            if parts.port == 0 or parts.netloc.endswith(":"):
+                raise ValueError
+            if https and parts.query:
+                raise ValueError
+            _validate_host(parts.hostname)
+        except (ValueError, UnicodeError):
+            protocol = "HTTPS" if https else "HTTP(S)"
+            raise ConfigError(f"{self.location}.{key}: expected a valid {protocol} URL without credentials") from None
+        return value
+
+
+def _is_identifier(value: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value) is not None
+
+
+def _validate_host(host: str) -> None:
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+    ascii_host = host.encode("idna").decode("ascii").removesuffix(".")
+    if len(ascii_host) > 253 or re.fullmatch(r"[0-9.]+", ascii_host):
+        raise ValueError
+    if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+               for label in ascii_host.split(".")):
+        raise ValueError
+
+
+def _records(value: object, location: str) -> list[object]:
+    if not isinstance(value, list):
+        raise ConfigError(f"{location}: expected an array of tables")
+    return value
+
+
+def _unique_ids(records: tuple[ServiceConfig, ...] | tuple[AlertConfig, ...], location: str) -> None:
+    if len({record.id for record in records}) != len(records):
+        raise ConfigError(f"{location}: duplicate IDs")
+
+
+def _service(value: object, index: int) -> ServiceConfig:
+    table = _Table(value, f"services[{index}]", ("id", "url", "expected_status"))
+    status = table.positive("expected_status")
+    if not 100 <= status <= 599:
+        raise ConfigError(f"{table.location}.expected_status: expected an HTTP status from 100 to 599")
+    return ServiceConfig(table.identifier("id"), table.url("url", https=False), status)
+
+
+def _alert(value: object, index: int) -> AlertConfig:
+    location = f"alerts[{index}]"
+    if not isinstance(value, dict) or "kind" not in value:
+        raise ConfigError(f"{location}: missing required field kind or invalid table")
+    try:
+        kind = AlertKind(value["kind"])
+    except (ValueError, TypeError):
+        raise ConfigError(f"{location}.kind: unknown alert kind") from None
+    parameter = {
+        AlertKind.POOL_USAGE: ("threshold_percent",),
+        AlertKind.POOL_FULL_WITHIN: ("within_days",),
+        AlertKind.BACKUP_MISSING: ("missing_days",),
+    }.get(kind, ())
+    table = _Table(value, location, ("id", "kind", "entity", "cooldown_seconds") + parameter)
+    threshold: float | None = None
+    if kind == AlertKind.POOL_USAGE:
+        number = table.values["threshold_percent"]
+        if type(number) not in (int, float) or not 0 <= number <= 100 or not math.isfinite(number):
+            raise ConfigError(f"{location}.threshold_percent: expected a finite percentage from 0 to 100")
+        threshold = float(number)
+    return AlertConfig(
+        id=table.identifier("id"), kind=kind, entity=table.text("entity"),
+        cooldown_seconds=table.positive("cooldown_seconds"), threshold_percent=threshold,
+        within_days=table.positive("within_days") if kind == AlertKind.POOL_FULL_WITHIN else None,
+        missing_days=table.positive("missing_days") if kind == AlertKind.BACKUP_MISSING else None,
+    )
+
+
+def _validate_references(config: Config) -> None:
+    proxmox = config.proxmox
+    for field, entities, kinds in (
+        ("storage_pools", proxmox.storage_pools, ("storage",)),
+        ("expected_running_guests", proxmox.expected_running_guests, ("qemu", "lxc")),
+    ):
+        for entity in entities:
+            parts = entity.split("/")
+            if (len(parts) != 3 or parts[0] not in proxmox.nodes
+                    or parts[1] not in kinds or not _is_identifier(parts[2])):
+                raise ConfigError(f"proxmox.{field}: expected configured-node/resource-kind/id")
+    pools = set(proxmox.storage_pools) | {f"zfs/{pool}" for pool in config.zfs.pools}
+    entities_by_kind = {
+        AlertKind.POOL_USAGE: pools,
+        AlertKind.POOL_FULL_WITHIN: pools,
+        AlertKind.BACKUP_FAILED: set(proxmox.backup_jobs),
+        AlertKind.BACKUP_MISSING: set(proxmox.backup_jobs),
+        AlertKind.GUEST_STOPPED: set(proxmox.expected_running_guests),
+        AlertKind.SERVICE_DOWN: {service.id for service in config.services},
+    }
+    for index, alert in enumerate(config.alerts):
+        if alert.entity not in entities_by_kind[alert.kind]:
+            raise ConfigError(f"alerts[{index}].entity: no configured entity for this alert kind")
+
+
+def load_config(path: str | Path) -> Config:
+    """Read, validate and freeze TOML without touching secret files or the network."""
+    path = Path(path).absolute()
+    try:
+        with path.open("rb") as stream:
+            document = tomllib.load(stream)
+    except (OSError, ValueError, UnicodeError):
+        # TOML and OS exception text can contain untrusted values or file contents.
+        raise ConfigError(f"cannot read valid TOML configuration: {path}") from None
+    root = _Table(document, "config", (
+        "runtime", "proxmox", "zfs", "gpu", "services", "quality", "forecast", "ntfy", "alerts",
+    ))
+    runtime = _Table(root.values["runtime"], "runtime", (
+        "data_dir", "collection_interval_seconds", "http_timeout_seconds", "max_attempts",
+    ))
+    proxmox = _Table(root.values["proxmox"], "proxmox", (
+        "base_url", "token_file", "nodes", "expected_running_guests", "storage_pools", "backup_jobs",
+    ))
+    zfs = _Table(root.values["zfs"], "zfs", ("enabled", "pools"))
+    gpu = _Table(root.values["gpu"], "gpu", ("enabled",))
+    quality = _Table(root.values["quality"], "quality", ("max_age_seconds", "max_gap_seconds"))
+    forecast = _Table(root.values["forecast"], "forecast", ("window_days", "minimum_days", "minimum_samples"))
+    ntfy = _Table(root.values["ntfy"], "ntfy", ("base_url", "topic"), ("token_file",))
+    config = Config(
+        runtime=RuntimeConfig(
+            runtime.path("data_dir", path.parent), runtime.positive("collection_interval_seconds"),
+            runtime.positive("http_timeout_seconds"), runtime.positive("max_attempts"),
+        ),
+        proxmox=ProxmoxConfig(
+            proxmox.url("base_url", https=True), SecretFile(proxmox.path("token_file", path.parent)),
+            proxmox.strings("nodes"), proxmox.strings("expected_running_guests", simple_ids=False),
+            proxmox.strings("storage_pools", simple_ids=False), proxmox.strings("backup_jobs"),
+        ),
+        zfs=ZFSConfig(zfs.boolean("enabled"), zfs.strings("pools")),
+        gpu=GPUConfig(gpu.boolean("enabled")),
+        services=tuple(
+            _service(value, index)
+            for index, value in enumerate(_records(root.values["services"], "services"))
+        ),
+        quality=QualityConfig(quality.positive("max_age_seconds"), quality.positive("max_gap_seconds")),
+        forecast=ForecastConfig(
+            forecast.positive("window_days"), forecast.positive("minimum_days"),
+            forecast.positive("minimum_samples"),
+        ),
+        ntfy=NtfyConfig(
+            ntfy.url("base_url", https=True), ntfy.identifier("topic"),
+            SecretFile(ntfy.path("token_file", path.parent)) if "token_file" in ntfy.values else None,
+        ),
+        alerts=tuple(
+            _alert(value, index)
+            for index, value in enumerate(_records(root.values["alerts"], "alerts"))
+        ),
+    )
+    if config.forecast.minimum_days > config.forecast.window_days:
+        raise ConfigError("forecast.minimum_days: must not exceed window_days")
+    if config.forecast.minimum_samples > config.forecast.window_days:
+        raise ConfigError("forecast.minimum_samples: must not exceed window_days (one point per day)")
+    _unique_ids(config.services, "services")
+    _unique_ids(config.alerts, "alerts")
+    _validate_references(config)
+    return config

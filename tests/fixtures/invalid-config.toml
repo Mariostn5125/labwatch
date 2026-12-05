@@ -1,0 +1,2 @@
+# Deliberately malformed; diagnostic output must not echo source text.
+value = "synthetic private marker" invalid
