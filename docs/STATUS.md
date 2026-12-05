@@ -135,10 +135,13 @@
   node, kind and ID, precede backup start and satisfy `quality.max_age_seconds`.
   Stale, later, future, ambiguous and unavailable evidence remains unknown with
   a reason; current inventory is never substituted for past state.
-- Log timestamps require an explicit offset and normalize to UTC. Unsupported
-  log forms and timestamps without offsets remain unknown rather than assuming
-  the collector's timezone. Incomplete logs cannot establish preflight state or
-  successful volume. Guest and parent-task times remain separate.
+- Log timestamps with explicit offsets normalize to UTC. Local timestamps are
+  anchored only when one consistent offset in 30-minute steps within +/-14 hours
+  places all local guest start/end times inside the task listing's UTC window,
+  preserving start/end order. Ambiguous or inconsistent offsets and missing or
+  invalid task bounds leave times unknown with explicit reasons. The collector's
+  timezone is never consulted. Incomplete logs cannot establish preflight state
+  or successful volume. Guest and parent-task times remain separate.
 - Added hand-written synthetic multi-guest, failed-container and PBS responses,
   plus 21 offline tests for attribution, provenance, sizes, state boundaries,
   partial collection, pagination and credential redaction. Tests block live
@@ -146,6 +149,20 @@
   retained in results or collector repr. No new dependencies or installations.
 - Verified milestone 6 with `./check.sh`: all 84 tests and syntax compilation
   pass; `git diff --check` is clean.
+- Completed the milestone 6 log-format robustness follow-up: local wall times
+  remain separate until attribution can anchor them using the task's epoch-derived
+  start/end bounds. Artifact observations record timestamp failure reasons and
+  the inferred offset; the existing offset-aware path remains usable unchanged.
+- Size parsing accepts B, decimal KB/MB/GB/TB and binary KiB/MiB/GiB/TiB, with
+  decimals and optional spacing. Conversion uses exact integer/rational arithmetic,
+  retains source units and rejects fractional bytes. Exact metadata still wins
+  over log sizes; zero and missing sizes remain distinct.
+- Added hand-written local-time/compact-size and offset-aware/binary-size fixtures
+  and eight tests covering every supported unit/spacing, all permitted offsets,
+  date crossings, ambiguous/inconsistent anchoring, task-wide corroboration,
+  missing bounds, metadata precedence and historical-state safeguards.
+- Verified the robustness fix with `./check.sh`: all 92 tests and syntax
+  compilation pass; `git diff --check` is clean. No new dependencies or installs.
 
 ## Next
 

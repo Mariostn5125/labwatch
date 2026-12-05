@@ -1,7 +1,7 @@
 """Synthetic, offline backup attribution; every I/O request is explicitly replayed."""
 
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -187,7 +187,8 @@ class ProxmoxBackupsTest(unittest.TestCase):
 
     def test_units_are_exact_and_unknown_units_not_guessed(self) -> None:
         for text, expected, reason in (("1.5 KiB", 1536, None), ("0 bytes", 0, None), ("0.1 B", None, "non_integer_bytes"),
-                                       ("12 MB", None, "unsupported_size_unit"), ("-1 bytes", None, "unsupported_size_unit")):
+                                       ("12 MB", 12000000, None), ("12 PB", None, "unsupported_size_unit"),
+                                       ("-1 bytes", None, "unsupported_size_unit")):
             with self.subTest(text=text):
                 rows = [dict(row, t="INFO: archive file size: " + text) if row["n"] == 8 else row
                         for row in self.rows("artifact_group_log.json")]
@@ -239,7 +240,7 @@ class ProxmoxBackupsTest(unittest.TestCase):
         conflicting = rows[:3] + [{"n": 100, "t": "INFO: status = stopped"}] + rows[3:]
         row = self.enrich(rows=conflicting, history=(self.history(1990, "running"),))[101]
         self.assertEqual(row["state_reason"], "ambiguous_state")
-        for start in ("1970-01-01 00:33:20", "not a date", instant(9000).isoformat(), instant(1000).isoformat()):
+        for start in ("not a date", instant(9000).isoformat(), instant(1000).isoformat()):
             modified = [dict(row, t="INFO: Backup started at " + start) if row["n"] == 2 else row for row in rows]
             row = self.enrich(rows=modified, history=(self.history(1990, "running"),))[101]
             self.assertEqual(row["guest_state_at_backup"], "unknown")
@@ -373,6 +374,142 @@ class ProxmoxBackupsTest(unittest.TestCase):
         row = self.enrich(rows=group[:8])[101]
         self.assertEqual(row["result"], "pending")
         self.assertEqual(row["volume_category"], "partial")
+
+    def test_recorded_local_and_offset_styles_through_injected_transport(self) -> None:
+        for filename, sizes, units, offset in (
+            ("artifact_local_style_log.json", (1230000000, 512000000), ("GB", "MB"), 120),
+            ("artifact_offset_style_log.json", (2147483648, 536870912), ("GiB", "MiB"), None),
+        ):
+            with self.subTest(filename=filename):
+                result = self.collect(content=self.encoded([]), group_pages=(filename,))
+                self.assertEqual(result.outcome, CollectionOutcome.SUCCESS)
+                rows = self.artifacts(result)
+                for guest, start, end, size, unit, state in (
+                    (101, 2000, 2100, sizes[0], units[0], "stopped"),
+                    (102, 2200, 2300, sizes[1], units[1], "running"),
+                ):
+                    row = rows[guest]
+                    self.assertEqual(row["started_at"], instant(start).isoformat())
+                    self.assertEqual(row["ended_at"], instant(end).isoformat())
+                    self.assertEqual(row["state_observed_at"], instant(start).isoformat())
+                    self.assertEqual(row["guest_state_at_backup"], state)
+                    self.assertEqual(row["backup_size_bytes"], size)
+                    self.assertEqual(row["size_source_unit"], unit)
+                    self.assertEqual(row["log_time_offset_minutes"], offset)
+                    self.assertIsNone(row["start_time_reason"])
+                    self.assertIsNone(row["end_time_reason"])
+                exact = self.artifacts(self.collect(group_pages=(filename,)))
+                self.assertEqual(exact[101]["backup_size_bytes"], 2097168)
+                self.assertEqual(exact[102]["backup_size_bytes"], 0)
+                self.assertEqual(exact[101]["size_source_unit"], "bytes")
+
+    def test_every_size_spelling_spacing_and_decimal_form(self) -> None:
+        factors = {"B": 1, "KB": 1000, "MB": 1000000, "GB": 1000000000, "TB": 1000000000000,
+                   "KiB": 1024, "MiB": 1048576, "GiB": 1073741824, "TiB": 1099511627776}
+        for unit, factor in factors.items():
+            for space in ("", " "):
+                for number, expected in (("2", 2 * factor), ("2.00", 2 * factor), ("0", 0)):
+                    with self.subTest(unit=unit, space=space, number=number):
+                        rows = [dict(row, t=f"INFO: archive file size: {number}{space}{unit}") if row["n"] == 6 else row
+                                for row in self.rows("artifact_local_style_log.json")]
+                        record = self.enrich(rows=rows, metadata=[])[101]
+                        self.assertEqual(record["backup_size_bytes"], expected)
+                        self.assertIs(type(record["backup_size_bytes"]), int)
+                        self.assertEqual(record["size_source_unit"], unit)
+                        self.assertEqual(record["size_basis"], "archive")
+                        self.assertIsNone(record["size_reason"])
+        for unit, factor in factors.items():
+            if unit == "B":
+                continue  # Noninteger bytes remain unknown, tested separately.
+            rows = [dict(row, t=f"INFO: archive file size: 1.5{unit}") if row["n"] == 6 else row
+                    for row in self.rows("artifact_local_style_log.json")]
+            self.assertEqual(self.enrich(rows=rows, metadata=[])[101]["backup_size_bytes"], factor * 3 // 2)
+
+    def local_times(self, minutes: int) -> list[dict]:
+        rows = self.rows("artifact_local_style_log.json")
+        for row, epoch, prefix in ((1, 2000, "started"), (7, 2100, "finished"),
+                                   (9, 2200, "started"), (15, 2300, "finished")):
+            local = (instant(epoch) + timedelta(minutes=minutes)).replace(tzinfo=None)
+            rows[row] = dict(rows[row], t=f"INFO: Backup {prefix} at {local.isoformat(sep=' ')}")
+        return rows
+
+    def task_window(self, start: int | None, end: int | None) -> Observation:
+        values = dict(self.task.values, started_at=instant(start).isoformat() if start is not None else None,
+                      ended_at=instant(end).isoformat() if end is not None else None)
+        return replace(self.task, values=tuple(values.items()))
+
+    def test_all_permitted_offsets_anchor_without_local_timezone_lookup(self) -> None:
+        # Negative offsets cross the date boundary in these synthetic logs.
+        with patch("time.localtime", side_effect=AssertionError("no local timezone lookup")), \
+                patch("time.mktime", side_effect=AssertionError("no local timezone lookup")):
+            for minutes in range(-840, 841, 30):
+                with self.subTest(minutes=minutes):
+                    rows = self.enrich(rows=self.local_times(minutes), task=self.task_window(2000, 2300))
+                    self.assertEqual(rows[101]["started_at"], instant(2000).isoformat())
+                    self.assertEqual(rows[102]["ended_at"], instant(2300).isoformat())
+                    self.assertEqual(rows[101]["log_time_offset_minutes"], minutes)
+                    self.assertEqual(rows[101]["guest_state_at_backup"], "stopped")
+
+    def test_ambiguous_offsets_keep_times_and_state_unknown(self) -> None:
+        rows = self.enrich(rows=self.local_times(120), task=self.task_window(1000, 5000))
+        for row in rows.values():
+            self.assertIsNone(row["started_at"])
+            self.assertIsNone(row["ended_at"])
+            self.assertIsNone(row["log_time_offset_minutes"])
+            self.assertEqual(row["guest_state_at_backup"], "unknown")
+            self.assertEqual(row["state_reason"], "ambiguous_log_time_offset")
+            self.assertEqual(row["start_time_reason"], "ambiguous_log_time_offset")
+            self.assertEqual(row["end_time_reason"], "ambiguous_log_time_offset")
+
+    def test_task_wide_offset_uses_all_guests_instead_of_individual_guesses(self) -> None:
+        rows = self.local_times(120)
+        rows[9] = dict(rows[9], t="INFO: Backup started at 1970-01-01 03:10:00")
+        rows[15] = dict(rows[15], t="INFO: Backup finished at 1970-01-01 03:11:40")
+        task = self.task_window(2000, 4400)
+        for section in (rows[:8], rows[8:]):
+            single = next(iter(self.enrich(rows=section, task=task).values()))
+            self.assertEqual(single["state_reason"], "ambiguous_log_time_offset")
+        together = self.enrich(rows=rows, task=task)
+        self.assertEqual(together[101]["started_at"], instant(2000).isoformat())
+        self.assertEqual(together[102]["started_at"], instant(4200).isoformat())
+        self.assertTrue(all(row["log_time_offset_minutes"] == 120 for row in together.values()))
+        # Each guest fits separately but requires a different offset: reject both.
+        conflicting = self.local_times(120)[:8] + self.local_times(150)[8:]
+        for row in self.enrich(rows=conflicting).values():
+            self.assertEqual(row["state_reason"], "inconsistent_log_time_offset")
+
+    def test_unsupported_offsets_missing_windows_and_inconsistent_times(self) -> None:
+        for minutes in (-900, -855, -15, 15, 855, 900):
+            with self.subTest(minutes=minutes):
+                row = self.enrich(rows=self.local_times(minutes))[101]
+                self.assertIsNone(row["started_at"])
+                self.assertEqual(row["state_reason"], "inconsistent_log_time_offset")
+        for start, end, reason in ((None, 2700, "missing_task_time_window"), (2000, None, "missing_task_time_window"),
+                                   (2700, 2000, "invalid_task_time_window"), (2000, 11000, "invalid_task_time_window")):
+            row = self.enrich(rows=self.local_times(120), task=self.task_window(start, end))[101]
+            self.assertEqual(row["state_reason"], reason)
+        rows = self.local_times(120)
+        rows[7] = dict(rows[7], t="INFO: Backup finished at 1970-01-01 02:38:00")
+        rows[1] = dict(rows[1], t="INFO: Backup started at 1970-01-01 02:39:00")
+        self.assertEqual(self.enrich(rows=rows)[101]["state_reason"], "inconsistent_log_time_offset")
+
+    def test_aware_times_remain_usable_when_local_anchoring_would_be_ambiguous(self) -> None:
+        rows = self.enrich(rows=self.rows("artifact_offset_style_log.json"), task=self.task_window(1000, 5000))
+        self.assertEqual(rows[101]["started_at"], instant(2000).isoformat())
+        self.assertEqual(rows[101]["guest_state_at_backup"], "stopped")
+        self.assertIsNone(rows[101]["log_time_offset_minutes"])
+
+    def test_anchored_start_preserves_historical_freshness_and_stop_mode_rules(self) -> None:
+        rows = [dict(row, t="INFO: stopping virtual guest") if row["n"] == 11 else row
+                for row in self.local_times(120)]
+        rows.insert(12, {"n": 100, "t": "INFO: status = stopped"})
+        row = self.enrich(rows=rows)[102]
+        self.assertEqual(row["state_reason"], "backup_transition")
+        for at, reason in ((399, "stale_state"), (2201, "later_state")):
+            row = self.enrich(rows=rows, history=(self.history(at, "stopped", guest=102),))[102]
+            self.assertEqual(row["state_reason"], reason)
+        row = self.enrich(rows=rows, history=(self.history(2199, "running", guest=102),))[102]
+        self.assertEqual(row["guest_state_at_backup"], "running")
 
 
 if __name__ == "__main__":

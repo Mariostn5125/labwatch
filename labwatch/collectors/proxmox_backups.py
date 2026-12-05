@@ -7,8 +7,10 @@ guest IDs or timestamps alone never prove which task created an archive.
 
 Supported log evidence is the vzdump guest section, preflight status, archive
 creation/size, and completion/failure lines. Unknown log variants remain unknown.
-Log timestamps MUST carry an offset: timezone-less server-local times are not
-silently interpreted as UTC. Storage size is archive bytes for vma/tar formats,
+Local log timestamps require one consistent half-hour-step offset within +/-14h
+that places them inside the task's UTC start/end window. Ambiguity stays unknown;
+the collector's timezone is never consulted. Explicit offsets normalize to UTC.
+Storage size is archive bytes for vma/tar formats,
 logical bytes for pbs-vm/pbs-ct. Transfer counters never substitute for either.
 Raw captures are sanitized by the shared fetch path before any parser sees them.
 
@@ -19,7 +21,7 @@ must filter this category and size_basis before summing backup_size_bytes.
 """
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import re
 from urllib.parse import quote
@@ -73,6 +75,11 @@ class GuestBackup:
     envelope: RawEnvelope
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    local_started_at: datetime | None = None
+    local_ended_at: datetime | None = None
+    start_time_reason: str | None = "unknown_backup_start"
+    end_time_reason: str | None = "unknown_backup_end"
+    log_time_offset_minutes: int | None = None
     archive: str | None = None
     size: int | None = None
     size_reason: str | None = "unavailable"
@@ -87,15 +94,71 @@ class GuestBackup:
 
 
 def _timestamp(value: object) -> datetime | None:
+    return _log_timestamp(value)[0]
+
+
+def _log_timestamp(value: object) -> tuple[datetime | None, datetime | None]:
+    """Keep UTC instants separate from local wall times awaiting task evidence."""
     if not isinstance(value, str):
-        return None
+        return None, None
     try:
         result = datetime.fromisoformat(value)
         if result.tzinfo is None or result.utcoffset() is None:
-            return None
-        return result.astimezone(timezone.utc)
+            return None, result
+        return result.astimezone(timezone.utc), None
     except (ValueError, OverflowError):
-        return None
+        return None, None
+
+
+def _anchor_log_times(task: Observation, guests: tuple[GuestBackup, ...]) -> tuple[GuestBackup, ...]:
+    """Infer a single task-wide offset, never separate guesses for each guest.
+
+    Both epoch-derived task bounds are required, inclusive. All local start/end
+    times must fit, including chronological order within each guest section.
+    Missing/invalid windows and zero/multiple possible offsets remain unknown.
+    """
+    local_times = [at for guest in guests for at in (guest.local_started_at, guest.local_ended_at) if at is not None]
+    if not local_times:
+        return guests
+    parent = dict(task.values)
+    start, end = _timestamp(parent.get("started_at")), _timestamp(parent.get("ended_at"))
+    offsets: list[int] = []
+    if start is None or end is None:
+        reason = "missing_task_time_window"
+    elif end < start or end > task.collected_at:
+        reason = "invalid_task_time_window"
+    else:
+        for minutes in range(-14 * 60, 14 * 60 + 1, 30):
+            try:
+                # UTC here is an arithmetic reference for the wall clock, not a
+                # claim that the source timezone is UTC.
+                mapped = {at: at.replace(tzinfo=timezone.utc) - timedelta(minutes=minutes) for at in local_times}
+            except OverflowError:
+                continue
+            if not all(start <= at <= end for at in mapped.values()):
+                continue
+            ordered = True
+            for guest in guests:
+                guest_start = mapped.get(guest.local_started_at, guest.started_at)
+                guest_end = mapped.get(guest.local_ended_at, guest.ended_at)
+                if guest_start is not None and guest_end is not None and guest_end < guest_start:
+                    ordered = False
+                    break
+            if ordered:
+                offsets.append(minutes)
+        reason = "ambiguous_log_time_offset" if offsets else "inconsistent_log_time_offset"
+    offset = offsets[0] if len(offsets) == 1 else None
+    records = []
+    for guest in guests:
+        changes: dict[str, datetime | str | int | None] = {}
+        for field_name in ("started_at", "ended_at"):
+            local = getattr(guest, "local_" + field_name)
+            if local is not None:
+                changes[field_name] = local.replace(tzinfo=timezone.utc) - timedelta(minutes=offset) if offset is not None else None
+                changes["start_time_reason" if field_name == "started_at" else "end_time_reason"] = None if offset is not None else reason
+                changes["log_time_offset_minutes"] = offset
+        records.append(replace(guest, **changes))
+    return tuple(records)
 
 
 def parse_log_page(payload: bytes | str, envelope: RawEnvelope) -> tuple[LogLine, ...]:
@@ -129,12 +192,13 @@ def parse_backup_metadata(payload: bytes | str, node: str, envelope: RawEnvelope
 
 
 def _size(text: str) -> tuple[int | None, str | None, str | None]:
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s+(B|bytes|KiB|MiB|GiB|TiB)", text)
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(B|bytes|KB|MB|GB|TB|KiB|MiB|GiB|TiB)", text)
     if match is None:
         return None, "unsupported_size_unit", None
     unit = match[2]
     try:
-        value = Fraction(match[1]) * {"B": 1, "bytes": 1, "KiB": 1024, "MiB": 1024**2,
+        value = Fraction(match[1]) * {"B": 1, "bytes": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4,
+                                    "KiB": 1024, "MiB": 1024**2,
                                     "GiB": 1024**3, "TiB": 1024**4}[unit]
         if value.denominator != 1:
             return None, "non_integer_bytes", unit
@@ -167,11 +231,15 @@ def parse_guest_backups(lines: tuple[LogLine, ...]) -> tuple[GuestBackup, ...]:
             continue
         if current is None:
             if records and text.startswith("Backup finished at "):
-                records[-1] = replace(records[-1], ended_at=_timestamp(text.removeprefix("Backup finished at ")))
+                at, local = _log_timestamp(text.removeprefix("Backup finished at "))
+                records[-1] = replace(records[-1], ended_at=at, local_ended_at=local,
+                                      end_time_reason=None if at is not None else "unknown_backup_end")
             continue
         if text.startswith("Backup started at "):
-            at = _timestamp(text.removeprefix("Backup started at "))
-            current = replace(current, started_at=at, ambiguous=current.ambiguous or current.started_at is not None)
+            at, local = _log_timestamp(text.removeprefix("Backup started at "))
+            current = replace(current, started_at=at, local_started_at=local,
+                              start_time_reason=None if at is not None else "unknown_backup_start",
+                              ambiguous=current.ambiguous or current.started_at is not None or current.local_started_at is not None)
         elif text.startswith("status = "):
             state = text.removeprefix("status = ")
             if preflight:
@@ -207,7 +275,9 @@ def parse_guest_backups(lines: tuple[LogLine, ...]) -> tuple[GuestBackup, ...]:
         elif text.startswith("transferred ") and current.size_reason == "unavailable":
             current = replace(current, size_reason="transfer_only")
         elif text.startswith("Backup finished at "):
-            current = replace(current, ended_at=_timestamp(text.removeprefix("Backup finished at ")))
+            at, local = _log_timestamp(text.removeprefix("Backup finished at "))
+            current = replace(current, ended_at=at, local_ended_at=local,
+                              end_time_reason=None if at is not None else "unknown_backup_end")
         elif re.match(r"(?:Finished Backup of|Backup of) (?:VM|CT) \d+", text):
             finish = re.match(r"(Finished Backup of|Backup of) (?:VM|CT) (\d+)", text)
             assert finish is not None
@@ -234,7 +304,7 @@ def _state(
     if guest.ambiguous:
         return "unknown", "ambiguous_guest_section", None, None
     if start is None:
-        return "unknown", "unknown_backup_start", None, None
+        return "unknown", guest.start_time_reason or "unknown_backup_start", None, None
     if parent_start is None or start < parent_start or start > min(parent_end or task.collected_at, task.collected_at):
         return "unknown", "invalid_backup_start", None, None
     if guest.state_reason == "ambiguous_state":
@@ -280,7 +350,7 @@ def enrich_artifacts(
     """Pure attribution. Unknown/partial evidence never becomes successful volume."""
     parent = dict(task.values)
     records = []
-    for guest in guests:
+    for guest in _anchor_log_times(task, guests):
         if not logs_complete:
             guest = replace(guest, state=None, state_record_id=None, state_reason="incomplete_log")
         size, basis, reason, unit = guest.size, "archive" if guest.size is not None else "unknown", guest.size_reason, guest.size_unit
@@ -310,6 +380,8 @@ def enrich_artifacts(
             ("guest_id", guest.guest_id), ("guest_kind", guest.guest_kind), ("artifact_id", artifact),
             ("started_at", guest.started_at.isoformat() if guest.started_at else None),
             ("ended_at", guest.ended_at.isoformat() if guest.ended_at else None),
+            ("start_time_reason", guest.start_time_reason), ("end_time_reason", guest.end_time_reason),
+            ("log_time_offset_minutes", guest.log_time_offset_minutes),
             ("task_started_at", parent["started_at"]), ("task_ended_at", parent["ended_at"]),
             ("result", result), ("volume_category", category), ("backup_size_bytes", size),
             ("size_basis", basis), ("size_reason", reason), ("size_source_unit", unit),
