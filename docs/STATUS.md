@@ -163,10 +163,36 @@
   missing bounds, metadata precedence and historical-state safeguards.
 - Verified the robustness fix with `./check.sh`: all 92 tests and syntax
   compilation pass; `git diff --check` is clean. No new dependencies or installs.
+- Completed milestone 7: `ZFSCollector` issues one injected
+  `zpool list -Hp -o name,size,alloc,free,health <configured pools>` command with
+  a fixed argument sequence, no shell and no retries. Timeout defaults to 10
+  seconds; caller overrides must be positive and at most 300 seconds.
+- The pure ZFS parser emits `pool_status` observations under `source/zfs` with
+  `zfs/<pool>` entity/canonical IDs, exact integer total/used/available bytes,
+  usage percentage and health. DEGRADED and FAULTED are valid health readings,
+  not collection errors. Local pool identities remain separate from Proxmox.
+- Missing configured pools yield INCOMPLETE. Malformed rows, nonnumeric/negative
+  or out-of-range bytes, zero capacity, inconsistent allocated/free totals,
+  unknown health, duplicate pools and unexpected rows yield INVALID_RESPONSE.
+  Valid pools survive independently; missing/invalid pools get no invented data.
+- Unavailable commands preserve COMMAND_NOT_FOUND; timeouts preserve TIMEOUT.
+  Nonzero exits yield COMMAND_FAILED while retaining any valid stdout rows as
+  partial results. Raw envelopes retain sanitized stdout/stderr, exit status and
+  elapsed time; typed errors reference raw evidence without exception text.
+- Disabled ZFS does no I/O and records a skipped envelope with no expected pools
+  or observations; orchestration must exclude disabled sources from freshness
+  checks. Enabled configuration with no pools reports INCOMPLETE without invoking
+  an unrestricted pool listing.
+- Added hand-written synthetic ZFS command output and 15 offline tests for
+  parsing, precision, coverage, unhealthy pools, failure modes, timeout bounds,
+  stable metadata and disabled behavior. Tests block live commands, network I/O
+  and secret reads. No model changes, dependencies or installations were needed.
+- Verified milestone 7 with `./check.sh`: all 107 tests and syntax compilation
+  pass; `git diff --check` is clean.
 
 ## Next
 
-- Implement milestone 7: ZFS collection from injected synthetic numeric output.
+- Implement milestone 8: GPU collection from injected synthetic nvidia-smi CSV.
 - Weekly backup aggregation remains milestone 11; no aggregation or reporting
   was added in milestone 6. Persisted historical guest samples will be supplied
   to enrichment by the later storage/orchestration work.
