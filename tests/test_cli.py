@@ -26,4 +26,5 @@ class CLISmokeTest(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, 2)
-                self.assertIn(f"{command} is not implemented yet", result.stderr)
+                message = "check requires --config" if command == "check" else f"{command} is not implemented yet"
+                self.assertIn(message, result.stderr)

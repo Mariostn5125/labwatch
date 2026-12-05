@@ -23,7 +23,7 @@ def _with_guest_history(
     if not path.exists():
         if not any(raw.parent.parent.name == "source=proxmox" for raw in store.raw_files()):
             return collector
-        _rebuild_locked(store, None, None)
+        _rebuild_locked(store, None, None, config=context.config, as_of=as_of)
     oldest = history.start - timedelta(seconds=context.config.quality.max_age_seconds)
     with duckdb.connect(str(path), read_only=True, config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as db:
         records = db.execute("""
@@ -93,6 +93,7 @@ def collect(
                 result = _failed_result(context, name, source_id, started_at, code)
             run.write_result(result)
             results.append(result)
-        run.finish(context.clock.now())
-        _rebuild_locked(store, window_start, window_end)
+        completed_at = context.clock.now()
+        run.finish(completed_at)
+        _rebuild_locked(store, window_start, window_end, config=config, as_of=completed_at)
     return tuple(results)

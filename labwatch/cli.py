@@ -1,13 +1,15 @@
-"""Command-line entry point; pipeline commands are reserved for later milestones."""
+"""Collect, validate and report lab telemetry."""
 
 import argparse
 from collections.abc import Sequence
+import sys
 
+from labwatch.collectors.base import Clock
 from labwatch.config import ConfigError, load_config
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Parse a command and report its unimplemented status explicitly."""
+def main(argv: Sequence[str] | None = None, *, clock: Clock | None = None) -> int:
+    """Run the selected command."""
     parser = argparse.ArgumentParser(prog="labwatch", description=__doc__)
     parser.add_argument("--config", help="Path to external TOML configuration")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -24,9 +26,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             help="Path to external TOML configuration",
         )
     args = parser.parse_args(argv)
+    if args.command == "check" and args.config is None:
+        parser.error("check requires --config")
     if args.config is not None:
         try:
-            load_config(args.config)
+            config = load_config(args.config)
         except ConfigError as error:
             parser.error(str(error))
+        if args.command == "check":
+            import duckdb
+
+            from labwatch.quality import load
+            from labwatch.store import DataDirectoryLockedError
+
+            try:
+                _, failures = load(config, clock=clock)
+            except DataDirectoryLockedError as error:
+                print(f"labwatch: {error}", file=sys.stderr)
+                return 1
+            except (duckdb.Error, OSError):
+                print("labwatch: could not load telemetry", file=sys.stderr)
+                return 1
+            print(f"Quality check: {len(failures)} failure(s)")
+            for item in failures:
+                print(f"{item.entity_id}\t{item.rule}\t{item.severity}\t{item.observed_at.isoformat()}\t"
+                      f"{item.run_id or '-'}\t{item.detail}")
+            return int(bool(failures))
     parser.exit(2, f"labwatch: {args.command} is not implemented yet\n")

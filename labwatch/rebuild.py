@@ -13,7 +13,9 @@ import warnings
 
 import duckdb
 
+from labwatch import quality
 from labwatch.collectors import gpu, proxmox, zfs
+from labwatch.config import Config
 from labwatch.models import ErrorCode, Observation, ParseStatus, RawEnvelope, require_utc
 from labwatch.store import METADATA_SCHEMA_VERSION, RawStore
 
@@ -93,14 +95,14 @@ _TABLES = {
         "end_time_reason VARCHAR?, log_time_offset_minutes BIGINT?, task_started_at TIMESTAMPTZ, "
         "task_ended_at TIMESTAMPTZ?, result VARCHAR, volume_category VARCHAR, backup_size_bytes UBIGINT?, "
         "size_basis VARCHAR, size_reason VARCHAR?, size_source_unit VARCHAR?, size_evidence_record_id VARCHAR?, "
-        "guest_state_at_backup VARCHAR, state_reason VARCHAR?, state_observed_at TIMESTAMPTZ?, "
+        "guest_state_at_backup VARCHAR?, state_reason VARCHAR?, state_observed_at TIMESTAMPTZ?, "
         "state_evidence_record_id VARCHAR?, task_evidence_record_id VARCHAR, backup_mode VARCHAR?, logs_complete BOOLEAN",
         "source_id, task_id, guest_kind, guest_id, artifact_id",
         f"""guest_id > 0 AND guest_kind IN ('qemu', 'lxc') AND result IN {_RESULTS}
         AND (ended_at IS NULL OR started_at IS NULL OR ended_at >= started_at)
         AND (task_ended_at IS NULL OR task_ended_at >= task_started_at)
         AND (state_observed_at IS NULL OR state_observed_at <= started_at)
-        AND (guest_state_at_backup IN {_STATES} OR guest_state_at_backup = 'unknown')
+        AND (guest_state_at_backup IS NULL OR guest_state_at_backup IN {_STATES} OR guest_state_at_backup = 'unknown')
         AND size_basis IN ('archive', 'logical', 'transferred', 'unknown')
         AND (backup_size_bytes IS NULL OR size_basis <> 'unknown')
         AND volume_category = CASE result WHEN 'success' THEN 'successful'
@@ -171,19 +173,51 @@ def _typed(value: Any, dtype: str) -> Any:
 
 def _stage(
     connection: duckdb.DuckDBPyConnection, columns: dict[str, list[tuple[str, str]]],
-    rows: dict[str, list[dict[str, Any]]],
+    rows: dict[str, list[dict[str, Any]]], as_of: datetime | None,
 ) -> None:
+    diagnostics = []
     for table, records in rows.items():
         fields = columns[table]
+        # Run timestamps are checked at publication, including manifest-only rows.
+        field_as_of = None if table == "collection_runs" else as_of
         valid = []
         for record in records:
-            try:
-                valid.append(tuple(_typed(record.get(name), dtype) for name, dtype in fields))
-            except (ValueError, OverflowError):
-                continue
+            values = {}
+            for name, dtype in fields:
+                raw = record.get(name)
+                try:
+                    value = _typed(raw, dtype)
+                except (ValueError, OverflowError):
+                    rule = quality.invalid_value_rule(name, raw, None) or "invalid_field"
+                else:
+                    rule = quality.invalid_value_rule(name, value, field_as_of)
+                    if rule is None:
+                        values[name] = value
+                        continue
+                diagnostics.append(_diagnostic(table, record, rule, name, as_of))
+            issues = quality.usage_issues(values)
+            diagnostics.extend(_diagnostic(table, record, rule, name, as_of) for rule, name in issues)
+            if len(values) == len(fields) and not issues:
+                valid.append(tuple(values.values()))
         if valid:
             placeholders = ", ".join("?" for _ in fields)
             connection.executemany(f"INSERT INTO stage_{table} VALUES ({placeholders})", valid)
+    if diagnostics:
+        connection.executemany("INSERT INTO quality_results VALUES (?, ?, ?, ?, ?, ?)", diagnostics)
+
+
+def _diagnostic(
+    table: str, record: dict[str, Any], rule: str, field: str, as_of: datetime | None,
+) -> quality.QualityResult:
+    timestamp = record.get("collected_at") or record.get("completed_at") or record.get("started_at")
+    try:
+        timestamp = _typed(timestamp, "TIMESTAMPTZ")
+    except ValueError:
+        timestamp = as_of or datetime(1970, 1, 1, tzinfo=UTC)
+    return quality.QualityResult(
+        record.get("run_id"), record.get("entity_id") or record.get("source_id") or "dataset",
+        rule, "error", timestamp, f"{table}.{field}",
+    )
 
 
 def _records(store: RawStore) -> Iterator[RawEnvelope]:
@@ -229,7 +263,8 @@ def _observation_row(
             values = {**values, "service_id": entity_id}
         rows[table].append({
             **values, "entity_id": entity_id, "record_id": raw.record_id, "run_id": raw.run_id,
-            "source_id": raw.source_id, "collected_at": raw.collected_at, "observed_at": observed_at,
+        "source_id": raw.source_id, "collected_at": raw.collected_at,
+        "observed_at": raw.observed_at if observed_at is None else observed_at,
         })
 
 
@@ -378,7 +413,31 @@ def _build_runs(connection: duckdb.DuckDBPyConnection, store: RawStore) -> None:
     """)
 
 
-def _publish(connection: duckdb.DuckDBPyConnection, table: str, spec: _Table) -> None:
+def _publish(
+    connection: duckdb.DuckDBPyConnection, table: str, spec: _Table, as_of: datetime | None = None,
+) -> None:
+    if table in _OBSERVATIONS.values():
+        entity, timestamp = "entity_id", "collected_at"
+    elif table == "collection_results":
+        entity, timestamp = "source_id", "completed_at"
+    else:
+        entity, timestamp = "'dataset'", "started_at"
+        if as_of is not None:
+            connection.execute("""
+                INSERT INTO quality_results
+                SELECT DISTINCT run_id, 'dataset', 'future_timestamp', 'error', event_at, 'collection_runs.' || field
+                FROM stage_collection_runs,
+                    LATERAL (VALUES ('started_at', started_at), ('completed_at', completed_at)) AS times(field, event_at)
+                WHERE epoch(event_at - ?::TIMESTAMPTZ) > ?
+            """, [as_of, quality.FUTURE_TOLERANCE_SECONDS])
+            connection.execute("""
+                DELETE FROM stage_collection_runs WHERE epoch(greatest(started_at, completed_at) - ?::TIMESTAMPTZ) > ?
+            """, [as_of, quality.FUTURE_TOLERANCE_SECONDS])
+    connection.execute(f"""
+        INSERT INTO quality_results
+        SELECT run_id, {entity}, 'invalid_record', 'error', {timestamp}, '{table} field consistency'
+        FROM stage_{table} WHERE ({spec.check}) IS NOT TRUE
+    """)
     connection.execute(f"""
         CREATE OR REPLACE TABLE {table} AS
         SELECT *
@@ -439,7 +498,8 @@ def _weekly(
             coalesce(sum(a.backup_size_bytes), 0) AS total_bytes,
             coalesce(sum(a.backup_size_bytes) FILTER (WHERE a.guest_state_at_backup = 'stopped'), 0) AS stopped_bytes,
             count(*) FILTER (WHERE a.backup_size_bytes IS NULL) AS unknown_size_count,
-            coalesce(sum(a.backup_size_bytes) FILTER (WHERE a.guest_state_at_backup = 'unknown'), 0)
+            coalesce(sum(a.backup_size_bytes) FILTER (WHERE a.guest_state_at_backup IS NULL
+                OR a.guest_state_at_backup = 'unknown'), 0)
                 AS unknown_state_bytes,
             c.job_id IS NOT NULL AS coverage_complete
         FROM backup_artifacts a
@@ -456,11 +516,18 @@ def _weekly(
     """, [window_start, window_end])
 
 
-def _rebuild_locked(store: RawStore, window_start: datetime | None, window_end: datetime | None) -> Path:
+def _rebuild_locked(
+    store: RawStore, window_start: datetime | None, window_end: datetime | None,
+    *, config: Config | None = None, as_of: datetime | None = None,
+) -> Path:
+    if as_of is not None:
+        require_utc(as_of)
+    collectors = quality.enabled_collectors(config) if config is not None else None
     path = store.data_dir / "analytics.duckdb"
     columns = {table: _columns(table) for table in _TABLES}
     with duckdb.connect(str(path), config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as connection:
         connection.begin()
+        quality.create_results(connection)
         for table, fields in columns.items():
             schema = ", ".join(f"{name} {dtype.removesuffix('?')}" for name, dtype in fields)
             connection.execute(f"CREATE TEMP TABLE stage_{table} ({schema})")
@@ -470,16 +537,25 @@ def _rebuild_locked(store: RawStore, window_start: datetime | None, window_end: 
             except FileNotFoundError:
                 outcomes = {}
             rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for _, source in groupby(run, key=lambda row: (row.source_id, row.collector)):
+            for (_, collector), source in groupby(run, key=lambda row: (row.source_id, row.collector)):
+                if collectors is not None and collector not in collectors and collector != "pipeline":
+                    continue
                 for table, records in _source_rows(tuple(source), outcomes).items():
                     rows[table].extend(records)
-            _stage(connection, columns, rows)
+            _stage(connection, columns, rows, as_of)
         _publish(connection, "collection_results", _TABLES["collection_results"])
         _build_runs(connection, store)
+        if collectors is not None:
+            connection.execute("""
+                DELETE FROM stage_collection_runs
+                WHERE len(expected_collectors) > 0 AND NOT list_has_any(expected_collectors, ?::VARCHAR[])
+            """, [sorted(collectors)])
         for table, spec in _TABLES.items():
             if table != "collection_results":
-                _publish(connection, table, spec)
+                _publish(connection, table, spec, as_of)
         _weekly(connection, window_start, window_end)
+        if config is not None and as_of is not None:
+            quality.finish(connection, config, as_of, tuple(_OBSERVATIONS.values()))
         connection.commit()
     return path
 
@@ -487,7 +563,7 @@ def _rebuild_locked(store: RawStore, window_start: datetime | None, window_end: 
 def rebuild(
     data_dir: Path, *, window_start: datetime | None = None, window_end: datetime | None = None,
 ) -> Path:
-    """Replace clean tables atomically, using an explicit or evidence-anchored UTC week."""
+    """Replay raw evidence without config, using an explicit or evidence-anchored UTC week."""
     _validate_window(window_start, window_end)
     store = RawStore(data_dir)
     with store.write_lock():

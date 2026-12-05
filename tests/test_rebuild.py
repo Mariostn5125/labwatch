@@ -66,7 +66,7 @@ class RebuildTest(unittest.TestCase):
         middle = START + timedelta(days=3)
 
         def artifact(
-            task: str, guest: int, basis: str, size: int | None, state: str,
+            task: str, guest: int, basis: str, size: int | None, state: str | None,
             completed: datetime, result: str = "success", job: str = "sample-job",
         ) -> tuple[str, str, dict[str, Scalar]]:
             return ("backup_artifact", f"{task}/{guest}", {
@@ -81,15 +81,17 @@ class RebuildTest(unittest.TestCase):
 
         def job(job_id: str, start: datetime, end: datetime) -> tuple[str, str, dict[str, Scalar]]:
             return ("backup_job", job_id, {
-                "job_id": job_id, "enabled": True, "target_ids": "[101, 102]",
+                "job_id": job_id, "enabled": True, "target_ids": "[101, 102, 103, 104]",
                 "coverage_start": start.isoformat(), "coverage_end": end.isoformat(), "coverage_complete": True,
             })
 
         retried = artifact("sample-first", 101, "archive", 12, "stopped", START)
         self.append("sample-first-run", AT, [
             job("sample-job", START, middle), job("sample-gap", START, middle),
+            job("sample-short", START + timedelta(seconds=1), END),
             retried, artifact("sample-first", 102, "archive", 8, "running", START),
-            artifact("sample-second", 101, "archive", 4, "unknown", middle),
+            artifact("sample-second", 103, "archive", 4, "unknown", middle),
+            artifact("sample-null-state", 104, "archive", 6, None, middle),
             artifact("sample-zero", 101, "archive", 0, "running", middle),
             artifact("sample-pbs", 101, "logical", 220, "running", middle),
             artifact("sample-unknown", 101, "unknown", None, "unknown", middle),
@@ -97,6 +99,7 @@ class RebuildTest(unittest.TestCase):
             artifact("sample-exclusive", 101, "archive", 300, "stopped", END),
             artifact("sample-before", 101, "archive", 300, "stopped", START - timedelta(seconds=1)),
             artifact("sample-uncovered", 101, "archive", 20, "stopped", middle, job="sample-gap"),
+            artifact("sample-short-window", 101, "archive", 10, "running", middle, job="sample-short"),
         ])
         retry_record_id, *_ = self.append("sample-repeat-run", AT + timedelta(minutes=1), [
             retried, job("sample-job", middle, END), job("sample-gap", middle + timedelta(seconds=1), END),
@@ -109,11 +112,21 @@ class RebuildTest(unittest.TestCase):
                 ORDER BY job_id, guest_id, size_basis
             """).fetchall(), [
                 ("sample-gap", 101, "archive", 20, 20, 0, 0, False),
-                ("sample-job", 101, "archive", 16, 12, 0, 4, True),
+                ("sample-job", 101, "archive", 12, 12, 0, 0, True),
                 ("sample-job", 101, "logical", 220, 0, 0, 0, True),
                 ("sample-job", 101, "unknown", 0, 0, 1, 0, True),
                 ("sample-job", 102, "archive", 8, 0, 0, 0, True),
+                ("sample-job", 103, "archive", 4, 0, 0, 4, True),
+                ("sample-job", 104, "archive", 6, 0, 0, 6, True),
+                ("sample-short", 101, "archive", 10, 0, 0, 0, False),
             ])
+            self.assertEqual(db.execute("""
+                SELECT size_basis, sum(total_bytes), sum(stopped_bytes), sum(unknown_state_bytes)
+                FROM weekly_backup_volume WHERE job_id = 'sample-job' GROUP BY size_basis ORDER BY size_basis
+            """).fetchall(), [("archive", 30, 12, 10), ("logical", 220, 0, 0), ("unknown", 0, 0, 0)])
+            self.assertEqual(db.execute("""
+                SELECT guest_state_at_backup FROM backup_artifacts WHERE task_id = 'sample-null-state'
+            """).fetchone(), (None,))
             self.assertEqual(db.execute("""
                 SELECT record_id FROM backup_artifacts WHERE task_id = 'sample-first' AND guest_id = 101
             """).fetchall(), [(retry_record_id,)])

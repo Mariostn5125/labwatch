@@ -264,18 +264,38 @@
   passed offline. Replay tests compare every table, including after copying
   raw files without manifests and adding duplicate Parquet files. Tests also
   cover rollback, partial evidence, exception isolation and backup provenance.
+- Completed milestone 12. Configured loads replace `quality_results` in the
+  rebuild transaction. Validation excludes invalid evidence before deduplication
+  and weekly aggregation. Usable observations include explicit service-down
+  probes and failed backup tasks. Collection results and quality diagnostics
+  remain available for monitoring.
+- Quality checks cover blank datasets, missing configured entities, staleness,
+  gaps between valid samples, future timestamps beyond 60 seconds, invalid
+  metrics and field consistency. Freshness and gaps use the older of collection
+  and source observation time. Disabled sources are excluded. Incomplete backup
+  coverage, latest partial or failed collections, and unfinished runs older
+  than one collection interval produce diagnostics.
+- `labwatch check --config` rebuilds from raw evidence, prints sorted diagnostics,
+  and returns 0 for a clean load, 1 for quality or operational failures, and 2 for
+  invalid configuration or usage. The check and collection refresh use an
+  injectable clock. Later readers can use `labwatch.quality.load` to refresh
+  usable tables and access the diagnostics from the same load.
+- Closed the milestone 11 weekly-volume test gap. Null guest state contributes
+  to unknown-state bytes. Tests reconcile stopped, running and unknown volumes
+  by size basis and verify that coverage must span the entire window.
+- Verified milestones 11 and 12 with `./check.sh`. All 158 tests and syntax
+  compilation passed offline. No dependencies were added.
 
 ## Next
 
-- Implement milestone 12 quality checks, including invalid data and unfinished
-  run diagnostics. Cursor persistence and CLI execution wiring remain later
-  work. Callers currently provide history options and explicit bindings where the
-  task API does not expose job identity.
-- Follow the remaining tasks in docs/DESIGN.md for quality checks, forecasting,
-  rule evaluation, delivery, reporting, timers, heartbeat delivery and the
-  multi-week synthetic demo.
+- Implement milestone 13 storage forecasts using the quality-checked pool series.
+- Follow the remaining tasks in docs/DESIGN.md for rule evaluation, delivery,
+  reporting, timers, heartbeat delivery and the multi-week synthetic demo.
+  Cursor persistence and CLI wiring for the other commands remain later work.
+  Callers provide history options and explicit bindings where the task API does
+  not expose job identity.
 
 ## Blocked
 
-- No blockers for milestone 11. Building and installing the console command
+- No blockers for milestone 12. Building and installing the console command
   remains coordinator work.
