@@ -310,16 +310,34 @@
   Both option positions run a forecast against synthetic configuration.
 - Verified milestone 13 with `./check.sh`. All 170 tests and syntax compilation
   passed offline. No dependencies were added.
+- Completed milestone 14. `labwatch.alerts.run` refreshes the quality-checked
+  tables for the report week and evaluates all seven domain rules using the
+  persisted forecast snapshot. `evaluate` reads an existing quality load.
+  Stale, missing, and ambiguous evidence yields rule diagnostics alongside
+  the load's quality results.
+- Backup absence requires fresh enabled-job inventory and continuous coverage
+  of the inclusive lookback interval through the evaluation instant. A task
+  query that ends before evaluation leaves the interval incomplete, which
+  later pipeline wiring will need to account for.
+  Stopped-volume evaluation uses the preceding seven complete UTC days,
+  combines all guests of the job on one size basis, and requires complete
+  coverage with known successful artifact sizes and states.
+- Domain incidents use stable keys based on canonical entity and problem family.
+  They include sorted triggering rule IDs, observed values, evidence times,
+  and the maximum contributing cooldown.
+- Verified milestone 14 with `./check.sh`. All 187 tests and syntax compilation
+  passed offline. Tests cover each rule's boundaries, grouped incidents,
+  coverage gaps, ambiguous evidence, and raw replay with persisted forecasts.
+  No dependencies were added.
 
 ## Next
 
-- Follow the remaining tasks in docs/DESIGN.md for rule evaluation, delivery,
-  reporting, timers, heartbeat delivery and the multi-week synthetic demo.
-  Cursor persistence and CLI wiring for the other commands remain later work.
-  Callers provide history options and explicit bindings where the task API does
-  not expose job identity.
+- Implement milestone 15 monitoring rules, then delivery, alert CLI wiring,
+  reporting, timers, heartbeat delivery, and the multi-week synthetic demo.
+  Cursor persistence remains later work. Callers provide history options and
+  explicit bindings where the task API does not expose job identity.
 
 ## Blocked
 
-- No blockers for milestone 13. Building and installing the console command
+- No blockers for milestone 14. Building and installing the console command
   remains coordinator work.
