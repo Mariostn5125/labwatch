@@ -7,7 +7,7 @@ name = "labwatch"
 version = "0.1.0"
 description = "A scheduled telemetry pipeline for a Proxmox homelab"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["duckdb==2.0.1"]
 
 [project.scripts]
 labwatch = "labwatch.cli:main"

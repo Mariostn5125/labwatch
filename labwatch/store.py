@@ -1,0 +1,248 @@
+"""Append-only Parquet evidence and run manifests for the Linux data directory."""
+
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+import ctypes
+from datetime import date, datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+from typing import TypedDict
+
+import duckdb
+
+from labwatch.models import CollectionOutcome, CollectionResult, RawEnvelope, require_utc
+
+
+class RunManifest(TypedDict):
+    run_id: str
+    started_at: str
+    completed_at: str | None
+    expected_collectors: list[str]
+    collector_outcomes: dict[str, str]
+    completed_parts: list[str]
+    pending_parts: list[str]
+    outcome: str
+
+
+class DataDirectoryLockedError(RuntimeError):
+    """Another writer holds the data-directory lock."""
+
+
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+_renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+_renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+_renameat2.restype = ctypes.c_int
+
+
+def _rename_new(temporary: Path, destination: Path) -> None:
+    """Publish atomically even if a destination appeared since the existence check."""
+    if _renameat2(_AT_FDCWD, os.fsencode(temporary), _AT_FDCWD, os.fsencode(destination), _RENAME_NOREPLACE):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+def _component(value: str, label: str) -> str:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value):
+        raise ValueError(f"{label} must be a single safe path component")
+    return value
+
+
+@contextmanager
+def _temporary_path(destination: Path) -> Iterator[Path]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=destination.parent, prefix=".labwatch-", suffix=".tmp", delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _write_manifest(destination: Path, manifest: RunManifest, *, replace: bool) -> None:
+    with _temporary_path(destination) as temporary:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(manifest, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        publish = os.replace if replace else _rename_new
+        publish(temporary, destination)
+        _sync_directory(destination.parent)
+
+
+def _write_parquet(connection: duckdb.DuckDBPyConnection, destination: Path, envelopes: Sequence[RawEnvelope]) -> None:
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE raw_envelopes (
+            record_id VARCHAR, schema_version BIGINT, run_id VARCHAR, source_id VARCHAR,
+            collector VARCHAR, entity_id VARCHAR, collected_at TIMESTAMPTZ,
+            observed_at TIMESTAMPTZ, payload VARCHAR, parse_status VARCHAR, error_code VARCHAR
+        )
+    """)
+    if envelopes:
+        # Persist only the fields of the sanitized envelope contract.
+        connection.executemany("INSERT INTO raw_envelopes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            (envelope.record_id, envelope.schema_version, envelope.run_id, envelope.source_id,
+             envelope.collector, envelope.entity_id, envelope.collected_at, envelope.observed_at,
+             envelope.payload, envelope.parse_status.value, envelope.error_code and envelope.error_code.value)
+            for envelope in envelopes
+        ])
+    with _temporary_path(destination) as temporary:
+        connection.execute("COPY raw_envelopes TO ? (FORMAT PARQUET)", [str(temporary)])
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        _rename_new(temporary, destination)
+        _sync_directory(destination.parent)
+
+
+class RawStore:
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir.absolute()
+
+    def raw_files(self) -> tuple[Path, ...]:
+        """List published Parquet files for a DuckDB read."""
+        return tuple(sorted(
+            path for path in self.data_dir.glob("raw/source=*/date=*/*.parquet")
+            if not path.name.startswith(".") and path.is_file()
+        ))
+
+    def _manifest_path(self, run_id: str) -> Path:
+        return self.data_dir / "runs" / f"{_component(run_id, 'run ID')}.json"
+
+    def read_manifest(self, run_id: str) -> RunManifest:
+        with self._manifest_path(run_id).open(encoding="utf-8") as stream:
+            manifest: RunManifest = json.load(stream)
+        # The intent survives a crash between Parquet rename and manifest update.
+        published = [path for path in manifest["pending_parts"] if (self.data_dir / path).is_file()]
+        manifest["completed_parts"] = sorted(set(manifest["completed_parts"]) | set(published))
+        manifest["pending_parts"] = [path for path in manifest["pending_parts"] if path not in published]
+        return manifest
+
+    @contextmanager
+    def start_run(self, run_id: str, *, started_at: datetime, expected_collectors: Sequence[str]) -> Iterator["RawRun"]:
+        """Hold the write lock until exit. Call finish after recording collector results."""
+        require_utc(started_at)
+        path = self._manifest_path(run_id)
+        expected = list(expected_collectors)
+        if len(set(expected)) != len(expected):
+            raise ValueError("duplicate expected collectors")
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with (self.data_dir / ".write.lock").open("ab") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise DataDirectoryLockedError("data directory is locked by another writer") from None
+            manifest = RunManifest(
+                run_id=run_id, started_at=started_at.isoformat(), completed_at=None, expected_collectors=expected,
+                completed_parts=[], pending_parts=[], collector_outcomes={}, outcome="in_progress",
+            )
+            _write_manifest(path, manifest, replace=False)
+            run = RawRun(self.data_dir, path, manifest)
+            try:
+                yield run
+            finally:
+                run._close()
+
+
+class RawRun:
+    """The writer yielded by RawStore.start_run, used within its lock scope."""
+
+    def __init__(self, data_dir: Path, manifest_path: Path, manifest: RunManifest) -> None:
+        self._data_dir = data_dir
+        self._manifest_path = manifest_path
+        self._manifest = manifest
+        self._attempted: dict[tuple[str, int], tuple[Path, ...]] = {}
+        self._closed = False
+
+    def _close(self) -> None:
+        self._closed = True
+
+    def _require_active(self) -> None:
+        if self._closed or self._manifest["completed_at"] is not None:
+            raise RuntimeError("raw run is closed")
+
+    def _save(self, manifest: RunManifest) -> None:
+        _write_manifest(self._manifest_path, manifest, replace=True)
+        self._manifest = manifest
+
+    def write_result(self, result: CollectionResult, *, part_id: int = 0) -> tuple[Path, ...]:
+        """Append a source part, splitting its envelopes by UTC collection date."""
+        self._require_active()
+        if result.run_id != self._manifest["run_id"] or result.collector not in self._manifest["expected_collectors"]:
+            raise ValueError("collection result does not belong to this run's expected collectors")
+        source = _component(result.source_id.removeprefix("source/"), "source")
+        if type(part_id) is not int or part_id < 0:
+            raise ValueError("part ID must be a nonnegative integer")
+
+        by_date: dict[date, list[RawEnvelope]] = defaultdict(list)
+        for envelope in result.envelopes:
+            by_date[envelope.collected_at.date()].append(envelope)
+        if not by_date:
+            by_date[result.completed_at.date()] = []
+        source_dir = self._data_dir / "raw" / f"source={source}"
+        filename = f"{result.run_id}-{part_id}.parquet"
+        files = {source_dir / f"date={day.isoformat()}" / filename: by_date[day] for day in sorted(by_date)}
+        key = (source, part_id)
+        previous = self._attempted.get(key, ())
+        for path in (*previous, *files):
+            if os.path.lexists(path):
+                raise FileExistsError(f"raw part already exists: {path}")
+
+        names = [path.relative_to(self._data_dir).as_posix() for path in files]
+        previous_names = {path.relative_to(self._data_dir).as_posix() for path in previous}
+        pending = [name for name in self._manifest["pending_parts"] if name not in previous_names]
+        self._save({**self._manifest, "pending_parts": pending + names})
+        self._attempted[key] = tuple(files)
+        with duckdb.connect(config={"autoinstall_known_extensions": "false"}) as connection:
+            for path, envelopes in files.items():
+                try:
+                    _write_parquet(connection, path, envelopes)
+                except FileExistsError:
+                    # A file published outside this run's lock does not complete this part.
+                    name = path.relative_to(self._data_dir).as_posix()
+                    self._save({**self._manifest, "pending_parts": [item for item in pending + names if item != name]})
+                    raise
+
+        outcomes = self._manifest["collector_outcomes"].copy()
+        outcome = result.outcome.value
+        previous_outcome = outcomes.get(result.collector, outcome)
+        outcomes[result.collector] = outcome if previous_outcome == outcome else CollectionOutcome.PARTIAL.value
+        self._save({
+            **self._manifest, "pending_parts": pending,
+            "completed_parts": sorted(self._manifest["completed_parts"] + names), "collector_outcomes": outcomes,
+        })
+        return tuple(files)
+
+    def finish(self, completed_at: datetime) -> None:
+        """Record the final outcome, including collectors that never returned."""
+        self._require_active()
+        require_utc(completed_at)
+        if completed_at < datetime.fromisoformat(self._manifest["started_at"]):
+            raise ValueError("run completion precedes start")
+        manifest = RawStore(self._data_dir).read_manifest(self._manifest["run_id"])
+        expected = manifest["expected_collectors"]
+        outcomes = manifest["collector_outcomes"]
+        if not expected:
+            outcome = "empty"
+        elif not self._manifest["pending_parts"] and all(
+            outcomes.get(collector) == CollectionOutcome.SUCCESS for collector in expected
+        ):
+            outcome = CollectionOutcome.SUCCESS.value
+        elif any(value != CollectionOutcome.FAILED for value in outcomes.values()):
+            outcome = CollectionOutcome.PARTIAL.value
+        else:
+            outcome = CollectionOutcome.FAILED.value
+        self._save({**manifest, "completed_at": completed_at.isoformat(), "outcome": outcome})

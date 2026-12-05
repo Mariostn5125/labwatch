@@ -227,25 +227,35 @@
   An empty service list records an explicit skip and performs no requests.
 - Verified milestone 9 with `./check.sh`. All 130 tests and syntax compilation
   passed offline. No dependencies were added.
+- Completed milestone 10. `RawStore.start_run` holds a nonblocking data-directory
+  lock while `RawRun.write_result` appends DuckDB Parquet files. Files are
+  partitioned by source and UTC collection date. Part numbers are scoped to a
+  source within a run. Only sanitized envelope fields are stored, including the
+  schema version.
+- Raw files are synced in the destination directory and published by an atomic
+  Linux rename that rejects existing destinations. `RawStore.raw_files` lists
+  published Parquet files. The run manifest records expected collectors, outcomes
+  and planned and completed parts. Manifest reads recover published parts after
+  an interruption between the Parquet rename and the manifest update. Call
+  `RawRun.finish` to record the final run outcome.
+- Pinned the coordinator-provided `duckdb==2.0.1`. `./check.sh` prefers the local
+  virtual environment, falls back to `python3`, and fails clearly when DuckDB is
+  unavailable. All 140 tests and syntax compilation passed offline. A separate
+  invocation without the virtual environment confirmed the missing-DuckDB error.
 
 ## Next
 
-- Implement milestone 10 once the coordinator provides the pinned DuckDB dependency.
-- Weekly backup aggregation remains milestone 11; no aggregation or reporting
-  was added in milestone 6. Persisted historical guest samples will be supplied
-  to enrichment by the later storage/orchestration work.
+- Implement milestone 11 with DuckDB clean-table rebuilds, weekly backup
+  aggregation, and collection orchestration. Persisted historical guest samples
+  will be supplied to enrichment by that work.
 - Cursor persistence/coverage aggregation and CLI execution wiring remain later
   milestones; callers currently provide history options and explicit bindings
   where the task API does not expose job identity.
-- Follow the remaining small tasks in docs/DESIGN.md. Storage, checks, forecasting,
-  rule evaluation, delivery, reporting and timers
-  are not implemented. Backup volume aggregation, heartbeat delivery,
-  the synthetic multi-week demo dataset and `labwatch demo` are also planned only.
+- Follow the remaining tasks in docs/DESIGN.md for quality checks, forecasting,
+  rule evaluation, delivery, reporting, timers, heartbeat delivery and the
+  multi-week synthetic demo.
 
 ## Blocked
 
-- No blocker for configuration, collector contracts or source-based tests; no new dependencies or
-  installations. Only Python's standard library is used in this milestone.
-- Storage will require coordinator-provided `duckdb` and a pinned version.
-  Packaging uses `setuptools>=68`; building/installing the console command is
-  deferred to the coordinator. The current gate needs neither dependency.
+- No blockers for milestone 10. Building and installing the console command
+  remains coordinator work.
