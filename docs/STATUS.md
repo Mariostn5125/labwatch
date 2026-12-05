@@ -242,20 +242,40 @@
   virtual environment, falls back to `python3`, and fails clearly when DuckDB is
   unavailable. All 140 tests and syntax compilation passed offline. A separate
   invocation without the virtual environment confirmed the missing-DuckDB error.
+- Completed milestone 11. `labwatch.pipeline.collect` runs the enabled collectors
+  with injected I/O, persists successful, partial and failed source results, and
+  refreshes analytics. A raised collector exception produces a failed source
+  record with a structured error code, and the remaining collectors continue.
+  Proxmox history and enrichment use caller-supplied options. Enrichment can use
+  persisted guest samples as historical state evidence.
+- The raw store preserves the original response envelopes and adds versioned
+  Parquet records for run boundaries, source coverage, errors and observation
+  context. These records support standalone replay without the run manifest.
+  Earlier envelope-only files recover telemetry where the captured evidence
+  suffices. Earlier manifests can identify an interrupted run that published no
+  raw evidence.
+- `labwatch.rebuild.rebuild` replaces the ten clean tables and weekly backup
+  volume in one transaction. Raw record IDs identify evidence, and deterministic
+  deduplication retains the latest known task state. Weekly volume uses task
+  completion, separates size bases and unknown values, and uses proven job
+  coverage intervals. Callers can supply a UTC window or use the seven complete
+  UTC days preceding the latest recorded run date.
+- Verified milestone 11 with `./check.sh`. All 147 tests and syntax compilation
+  passed offline. Replay tests compare every table, including after copying
+  raw files without manifests and adding duplicate Parquet files. Tests also
+  cover rollback, partial evidence, exception isolation and backup provenance.
 
 ## Next
 
-- Implement milestone 11 with DuckDB clean-table rebuilds, weekly backup
-  aggregation, and collection orchestration. Persisted historical guest samples
-  will be supplied to enrichment by that work.
-- Cursor persistence/coverage aggregation and CLI execution wiring remain later
-  milestones; callers currently provide history options and explicit bindings
-  where the task API does not expose job identity.
+- Implement milestone 12 quality checks, including invalid data and unfinished
+  run diagnostics. Cursor persistence and CLI execution wiring remain later
+  work. Callers currently provide history options and explicit bindings where the
+  task API does not expose job identity.
 - Follow the remaining tasks in docs/DESIGN.md for quality checks, forecasting,
   rule evaluation, delivery, reporting, timers, heartbeat delivery and the
   multi-week synthetic demo.
 
 ## Blocked
 
-- No blockers for milestone 10. Building and installing the console command
+- No blockers for milestone 11. Building and installing the console command
   remains coordinator work.

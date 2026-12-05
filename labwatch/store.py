@@ -7,15 +7,20 @@ import ctypes
 from datetime import date, datetime
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 from typing import TypedDict
+from uuid import NAMESPACE_URL, uuid5
 
 import duckdb
 
-from labwatch.models import CollectionOutcome, CollectionResult, RawEnvelope, require_utc
+from labwatch.models import CollectionOutcome, CollectionResult, ParseStatus, RawEnvelope, require_utc
+
+
+METADATA_SCHEMA_VERSION = 2
 
 
 class RunManifest(TypedDict):
@@ -108,6 +113,48 @@ def _write_parquet(connection: duckdb.DuckDBPyConnection, destination: Path, env
         _sync_directory(destination.parent)
 
 
+def _metadata_record(
+    run_id: str, source_id: str, collector: str, collected_at: datetime, part: int | str,
+    payload: dict[str, object],
+) -> RawEnvelope:
+    identity = json.dumps([run_id, source_id, collector, "metadata", part])
+    return RawEnvelope(
+        record_id=str(uuid5(NAMESPACE_URL, identity)), schema_version=METADATA_SCHEMA_VERSION,
+        run_id=run_id, source_id=source_id, collector=collector, entity_id=None,
+        collected_at=collected_at, parse_status=ParseStatus.PARSED,
+        payload=json.dumps(payload, allow_nan=False),
+    )
+
+
+def _result_record(result: CollectionResult, part_id: int) -> RawEnvelope:
+    error_code = result.error_code or next((item.code for item in result.errors), None)
+    if error_code is None:
+        error_code = next((item.error_code for item in result.envelopes if item.error_code is not None), None)
+    return _metadata_record(result.run_id, result.source_id, result.collector, result.completed_at, part_id, {
+        "kind": "collection_result",
+        "started_at": result.started_at.isoformat(),
+        "expected_entities": result.expected_entities,
+        "received_entities": result.received_entities,
+        "outcome": result.outcome,
+        "error_code": error_code,
+        "errors": [{
+            "entity_id": item.entity_id, "occurred_at": item.occurred_at.isoformat(),
+            "error_code": item.code, "record_id": item.raw_record_id, "retryable": item.retryable,
+        } for item in result.errors],
+        "observations": [{
+            "record_id": item.raw_record_id,
+            "entity_id": item.entity_id,
+            "kind": item.kind,
+            "collected_at": item.collected_at.isoformat(),
+            "observed_at": item.observed_at.isoformat() if item.observed_at is not None else None,
+            "values": {
+                name: value if not isinstance(value, float) or math.isfinite(value) else {"nonfinite": str(value)}
+                for name, value in item.values
+            },
+        } for item in result.observations],
+    })
+
+
 class RawStore:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir.absolute()
@@ -132,26 +179,36 @@ class RawStore:
         return manifest
 
     @contextmanager
-    def start_run(self, run_id: str, *, started_at: datetime, expected_collectors: Sequence[str]) -> Iterator["RawRun"]:
-        """Hold the write lock until exit. Call finish after recording collector results."""
-        require_utc(started_at)
-        path = self._manifest_path(run_id)
-        expected = list(expected_collectors)
-        if len(set(expected)) != len(expected):
-            raise ValueError("duplicate expected collectors")
+    def write_lock(self) -> Iterator[None]:
+        """Serialize raw publication and analytics rebuilds."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
         with (self.data_dir / ".write.lock").open("ab") as lock:
             try:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise DataDirectoryLockedError("data directory is locked by another writer") from None
+            yield
+
+    @contextmanager
+    def start_run(
+        self, run_id: str, *, started_at: datetime, expected_collectors: Sequence[str], record_details: bool = False,
+    ) -> Iterator["RawRun"]:
+        """Hold the write lock until exit; optionally include replayable collection metadata."""
+        require_utc(started_at)
+        path = self._manifest_path(run_id)
+        expected = list(expected_collectors)
+        if len(set(expected)) != len(expected):
+            raise ValueError("duplicate expected collectors")
+        with self.write_lock():
             manifest = RunManifest(
                 run_id=run_id, started_at=started_at.isoformat(), completed_at=None, expected_collectors=expected,
                 completed_parts=[], pending_parts=[], collector_outcomes={}, outcome="in_progress",
             )
             _write_manifest(path, manifest, replace=False)
-            run = RawRun(self.data_dir, path, manifest)
+            run = RawRun(self.data_dir, path, manifest, record_details=record_details)
             try:
+                if record_details:
+                    run._save(run._write_run_record(manifest, started_at, "start"))
                 yield run
             finally:
                 run._close()
@@ -160,10 +217,11 @@ class RawStore:
 class RawRun:
     """The writer yielded by RawStore.start_run, used within its lock scope."""
 
-    def __init__(self, data_dir: Path, manifest_path: Path, manifest: RunManifest) -> None:
+    def __init__(self, data_dir: Path, manifest_path: Path, manifest: RunManifest, *, record_details: bool) -> None:
         self._data_dir = data_dir
         self._manifest_path = manifest_path
         self._manifest = manifest
+        self._record_details = record_details
         self._attempted: dict[tuple[str, int], tuple[Path, ...]] = {}
         self._closed = False
 
@@ -188,7 +246,10 @@ class RawRun:
             raise ValueError("part ID must be a nonnegative integer")
 
         by_date: dict[date, list[RawEnvelope]] = defaultdict(list)
-        for envelope in result.envelopes:
+        envelopes = result.envelopes
+        if self._record_details:
+            envelopes += (_result_record(result, part_id),)
+        for envelope in envelopes:
             by_date[envelope.collected_at.date()].append(envelope)
         if not by_date:
             by_date[result.completed_at.date()] = []
@@ -226,6 +287,20 @@ class RawRun:
         })
         return tuple(files)
 
+    def _write_run_record(self, manifest: RunManifest, at: datetime, stage: str) -> RunManifest:
+        record = _metadata_record(
+            manifest["run_id"], "source/pipeline", "pipeline", at, stage,
+            {"kind": "collection_run", "started_at": manifest["started_at"],
+             "completed_at": manifest["completed_at"], "expected_collectors": manifest["expected_collectors"],
+             "outcome": manifest["outcome"]},
+        )
+        path = self._data_dir / "raw" / "source=pipeline" / f"date={at.date()}" / f"{record.run_id}-{stage}.parquet"
+        name = path.relative_to(self._data_dir).as_posix()
+        self._save({**self._manifest, "pending_parts": [*self._manifest["pending_parts"], name]})
+        with duckdb.connect(config={"autoinstall_known_extensions": "false"}) as connection:
+            _write_parquet(connection, path, (record,))
+        return {**manifest, "completed_parts": sorted([*manifest["completed_parts"], name])}
+
     def finish(self, completed_at: datetime) -> None:
         """Record the final outcome, including collectors that never returned."""
         self._require_active()
@@ -245,4 +320,7 @@ class RawRun:
             outcome = CollectionOutcome.PARTIAL.value
         else:
             outcome = CollectionOutcome.FAILED.value
-        self._save({**manifest, "completed_at": completed_at.isoformat(), "outcome": outcome})
+        manifest.update(completed_at=completed_at.isoformat(), outcome=outcome)
+        if self._record_details:
+            manifest = self._write_run_record(manifest, completed_at, "finish")
+        self._save(manifest)
