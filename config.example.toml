@@ -1,0 +1,80 @@
+# Synthetic deployment template. Copy outside this repository before editing.
+# This schema is planned; configuration loading is not implemented yet.
+[runtime]
+data_dir = "/var/lib/labwatch"
+collection_interval_seconds = 900
+http_timeout_seconds = 10
+max_attempts = 3
+
+[proxmox]
+base_url = "https://example.com:8006"
+# External file containing the complete read-only API authorization value.
+token_file = "/etc/labwatch/proxmox-token"
+nodes = ["sample-node"]
+expected_running_guests = ["sample-node/qemu/101"]
+
+[zfs]
+enabled = true
+pools = ["sample-pool"]
+
+[gpu]
+enabled = true
+
+[[services]]
+id = "sample-service"
+url = "http://192.0.2.10/health"
+expected_status = 200
+
+[quality]
+max_age_seconds = 1800
+max_gap_seconds = 1800
+
+[forecast]
+window_days = 30
+minimum_days = 7
+minimum_samples = 7
+
+[ntfy]
+base_url = "https://example.com"
+topic = "sample-topic"
+# Optional authorization is also kept in an external file.
+token_file = "/etc/labwatch/ntfy-token"
+
+[[alerts]]
+id = "pool-pressure"
+kind = "pool_usage"
+entity = "sample-node/storage/sample-pool"
+threshold_percent = 85.0
+cooldown_seconds = 86400
+
+[[alerts]]
+id = "pool-exhaustion"
+kind = "pool_full_within"
+entity = "sample-node/storage/sample-pool"
+within_days = 14
+cooldown_seconds = 86400
+
+[[alerts]]
+id = "backup-failure"
+kind = "backup_failed"
+entity = "sample-backup"
+cooldown_seconds = 86400
+
+[[alerts]]
+id = "backup-absence"
+kind = "backup_missing"
+entity = "sample-backup"
+missing_days = 2
+cooldown_seconds = 86400
+
+[[alerts]]
+id = "guest-state"
+kind = "guest_stopped"
+entity = "sample-node/qemu/101"
+cooldown_seconds = 86400
+
+[[alerts]]
+id = "service-state"
+kind = "service_down"
+entity = "sample-service"
+cooldown_seconds = 3600

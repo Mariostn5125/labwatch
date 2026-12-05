@@ -1,4 +1,6 @@
 #!/bin/sh
-# The gate for every change. The first task replaces this with the real checks (tests, lint, types).
-set -e
-echo "check.sh: no checks yet"
+# Run from the repository root, even when invoked from another directory.
+set -eu
+cd "$(dirname "$0")"
+python3 -m unittest discover
+python3 -m compileall -q labwatch tests

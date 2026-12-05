@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labwatch"
+version = "0.1.0"
+description = "A scheduled telemetry pipeline for a Proxmox homelab"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+labwatch = "labwatch.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["labwatch*"]
