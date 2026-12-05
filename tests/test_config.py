@@ -374,7 +374,7 @@ class ConfigTest(unittest.TestCase):
             load_config(self.config_path)
 
     def test_cli_loads_config_before_stub_and_returns_two_on_errors(self) -> None:
-        for command in ("collect", "forecast", "alert", "report"):
+        for command in ("collect", "alert", "report"):
             for before in (True, False):
                 with self.subTest(command=command, before=before):
                     option = ["--config", str(ROOT / "config.example.toml")]
@@ -399,3 +399,16 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("threshold_percent", result.stderr)
         self.assertNotIn("not implemented", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_forecast_uses_config_before_or_after_subcommand(self) -> None:
+        self.load_text(self.source)
+        option = ["--config", str(self.config_path)]
+        for before in (True, False):
+            with self.subTest(before=before):
+                arguments = option + ["forecast"] if before else ["forecast"] + option
+                result = subprocess.run([sys.executable, "-m", "labwatch", *arguments],
+                                        capture_output=True, text=True, check=False, cwd=ROOT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertIn("Storage forecasts for 2 pool(s)", result.stdout)
+                self.assertEqual(result.stdout.count("reason=insufficient_data"), 2)

@@ -285,10 +285,34 @@
   by size basis and verify that coverage must span the entire window.
 - Verified milestones 11 and 12 with `./check.sh`. All 158 tests and syntax
   compilation passed offline. No dependencies were added.
+- Completed milestone 13. `labwatch forecast --config` refreshes the
+  quality-checked telemetry and replaces the `forecasts` snapshot in DuckDB.
+  Each configured Proxmox and enabled local ZFS pool keeps its own series.
+  Evidence time uses the older of collection and observation time, and replayed
+  timestamps count once.
+- Forecasts fit UTC daily medians from the latest capacity segment in the rolling
+  window. Coverage measures occupied collection-cadence slots across that segment,
+  with 80% required for a fit. The fitted rate is anchored to the latest usable
+  sample. A fresh full pool reports its sample time even with too little history
+  for regression. The no-date reasons are `insufficient_data`, `stale`,
+  `not_growing` for flat or declining series, and `out_of_range` for dates beyond
+  the supported timestamp range.
+- The sorted CLI summary includes confidence, fit statistics, daily point count,
+  span, cadence coverage and the unchanged capacity and workload assumptions.
+  It counts decreases in daily medians and residuals above three standard
+  deviations and one byte. Both stay in the fit. Configuration errors return 2,
+  operational failures return 1, and completed estimates and named outcomes return 0.
+- Added synthetic tests for exact fill dates, UTC medians, capacity changes,
+  confidence boundaries, insufficient coverage, stale replay, quality exclusions,
+  pool identity, persisted snapshots and CLI exits.
+- Updated the CLI smoke tests for the implemented forecast command. `forecast`
+  requires `--config`, with the same missing-option message format as `check`.
+  Both option positions run a forecast against synthetic configuration.
+- Verified milestone 13 with `./check.sh`. All 170 tests and syntax compilation
+  passed offline. No dependencies were added.
 
 ## Next
 
-- Implement milestone 13 storage forecasts using the quality-checked pool series.
 - Follow the remaining tasks in docs/DESIGN.md for rule evaluation, delivery,
   reporting, timers, heartbeat delivery and the multi-week synthetic demo.
   Cursor persistence and CLI wiring for the other commands remain later work.
@@ -297,5 +321,5 @@
 
 ## Blocked
 
-- No blockers for milestone 12. Building and installing the console command
+- No blockers for milestone 13. Building and installing the console command
   remains coordinator work.

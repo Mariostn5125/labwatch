@@ -26,13 +26,29 @@ def main(argv: Sequence[str] | None = None, *, clock: Clock | None = None) -> in
             help="Path to external TOML configuration",
         )
     args = parser.parse_args(argv)
-    if args.command == "check" and args.config is None:
-        parser.error("check requires --config")
+    if args.command in ("check", "forecast") and args.config is None:
+        parser.error(f"{args.command} requires --config")
     if args.config is not None:
         try:
             config = load_config(args.config)
         except ConfigError as error:
             parser.error(str(error))
+        if args.command == "forecast":
+            import duckdb
+
+            from labwatch.forecast import format_summary, run
+            from labwatch.store import DataDirectoryLockedError
+
+            try:
+                summaries = run(config, clock=clock)
+            except DataDirectoryLockedError as error:
+                print(f"labwatch: {error}", file=sys.stderr)
+                return 1
+            except (duckdb.Error, OSError, ValueError, KeyError, TypeError):
+                print("labwatch: could not forecast storage", file=sys.stderr)
+                return 1
+            print(format_summary(summaries))
+            return 0
         if args.command == "check":
             import duckdb
 
