@@ -88,7 +88,7 @@ def parse_zpool_output(payload: bytes | str, *, pools: tuple[str, ...], envelope
             if duplicate or len(fields) != 5 or fields[4] not in HEALTH_STATES:
                 raise ValueError("invalid pool row")
             size, allocated, free = (_bytes(value) for value in fields[1:4])
-            if size == 0 or allocated > size or free > size or allocated + free != size:
+            if size == 0 or allocated + free > size:
                 raise ValueError("inconsistent pool capacity")
         except ValueError:
             observations.pop(pool, None)

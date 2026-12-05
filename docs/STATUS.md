@@ -189,10 +189,32 @@
   and secret reads. No model changes, dependencies or installations were needed.
 - Verified milestone 7 with `./check.sh`: all 107 tests and syntax compilation
   pass; `git diff --check` is clean.
+- Completed milestone 8. `GPUCollector` issues one fixed `nvidia-smi` CSV query
+  through the injected runner. The timeout defaults to 10 seconds and accepts
+  overrides up to 300 seconds. Disabled collection records a skipped envelope
+  without invoking the runner.
+- The pure GPU parser emits `gpu_samples` under `source/gpu` with UUID-based
+  entity IDs and integer byte counts converted from MiB. `[N/A]` and
+  `[Not Supported]` yield null fields with `not_available` and `not_supported`
+  reasons. Zero measurements remain valid where the metric allows zero.
+  Malformed rows, duplicate UUIDs and impossible measurements yield
+  `INVALID_RESPONSE` while preserving valid samples from other devices.
+- A standalone `No devices were found` message in stdout, or in stderr when
+  stdout is blank, records a successful empty inventory regardless of exit
+  code. Blank output from a successful command yields `INCOMPLETE`. Unavailable
+  tooling and timeouts yield `COMMAND_NOT_FOUND` and `TIMEOUT`. Other nonzero
+  exits yield `COMMAND_FAILED` with a partial outcome if usable rows survive.
+  The raw envelope retains sanitized stdout, stderr, exit code and elapsed time.
+- ZFS now accepts allocated plus free bytes below pool capacity. Usage remains
+  allocated bytes divided by pool capacity. Zero capacity and totals above
+  capacity still fail validation.
+- Verified the GPU collector and ZFS fix with `./check.sh`. All 121 tests and
+  syntax compilation passed. The new tests use hand-written synthetic fixtures
+  and block live subprocesses and network access. No dependencies were added.
 
 ## Next
 
-- Implement milestone 8: GPU collection from injected synthetic nvidia-smi CSV.
+- Implement milestone 9: HTTP collection with injected service probe responses.
 - Weekly backup aggregation remains milestone 11; no aggregation or reporting
   was added in milestone 6. Persisted historical guest samples will be supplied
   to enrichment by the later storage/orchestration work.

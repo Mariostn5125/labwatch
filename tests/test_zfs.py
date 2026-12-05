@@ -141,9 +141,18 @@ class ZFSCollectorTest(unittest.TestCase):
                     result = self.collect(("\t".join(row) + "\n").encode(), pools=("sample-pool",))
                     self.assertEqual(result.outcome, CollectionOutcome.FAILED)
                     self.assertEqual(result.error_code, ErrorCode.INVALID_RESPONSE)
-        for size, allocated, free in ((0, 0, 0), (1000, 1001, 0), (1000, 0, 1001), (1000, 400, 599), (1000, 400, 601)):
+        for size, allocated, free in ((0, 0, 0), (1000, 1001, 0), (1000, 0, 1001), (1000, 400, 601)):
             row = f"sample-pool\t{size}\t{allocated}\t{free}\tONLINE\n".encode()
             self.assertEqual(self.collect(row, pools=("sample-pool",)).error_code, ErrorCode.INVALID_RESPONSE)
+
+    def test_capacity_can_exceed_allocated_plus_free(self) -> None:
+        result = self.collect(b"sample-pool\t1000\t400\t599\tONLINE\n", pools=("sample-pool",))
+        self.assertEqual(result.outcome, CollectionOutcome.SUCCESS)
+        values = self.records(result)["zfs/sample-pool"]
+        self.assertEqual(values["total_bytes"], 1000)
+        self.assertEqual(values["used_bytes"], 400)
+        self.assertEqual(values["available_bytes"], 599)
+        self.assertEqual(values["usage_percent"], 40.0)
 
     def test_empty_output_is_failed_coverage(self) -> None:
         result = self.collect(b"\n\n")
