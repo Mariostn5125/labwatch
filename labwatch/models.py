@@ -64,8 +64,10 @@ def _safe_payload(payload: str | None, secrets: tuple[str, ...]) -> str | None:
     if payload is None:
         return None
     changed = False
+    # Credential-name boundaries exclude suffixes inside public token identities
+    # such as user@realm!other-token: in a UPID.
     sensitive_text = re.compile(
-        r"(?i)(authorization|cookie|credentials|token|password|secret|api[-_]?key)\s*[\"']?\s*[:=]"
+        r"(?i)(?<![\w@!.-])((?:proxy[-_ ]?)?authorization|cookie|credentials|token|password|secret|api[-_]?key)\s*[\"']?\s*[:=]"
     )
     known = {value for value in secrets if value}
     escaped = {json.dumps(value)[1:-1] for value in known}

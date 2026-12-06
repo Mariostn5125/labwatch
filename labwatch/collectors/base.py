@@ -65,8 +65,8 @@ class HTTPRequest:
                 # HTTP authorization schemes and Proxmox's id=secret format.
                 values.add(value.partition(" ")[2])
                 values.add(value.rpartition("=")[2])
-                if name == "authorization" and value.startswith("PVEAPIToken="):
-                    values.add(value.removeprefix("PVEAPIToken=").rpartition("=")[0])
+                # The Proxmox user@realm!tokenid component is public identity,
+                # also embedded in UPIDs; only its secret and full header redact.
         return tuple(sorted(values - {""}))
 
 

@@ -19,10 +19,11 @@ without that evidence, coverage is unknown (quiet history and retention loss are
 indistinguishable). An empty page alone never establishes missing-backup evidence.
 Coverage applies ONLY to the queried interval, not earlier cursor history.
 
-Backup attribution requires an explicit jobid/job-id/job_id in source metadata or
-a supplied TaskJobBinding from trusted task metadata. Ordinary task listings may
-not expose job identity. A unique VM/time/schedule candidate is NOT proof of a job;
-absent, conflicting and ambiguous identities stay unknown. Optional BackupEnrichment
+Backup attribution prefers an explicit jobid/job-id/job_id in source metadata or
+a supplied TaskJobBinding from trusted task metadata. Scheduler tasks (root@pam,
+empty id) may instead map to exactly one enabled job whose supported calendar
+matches within the configured tolerance in the node time zone. Manual tasks,
+unsupported calendars, conflicting and ambiguous identities stay unmapped. Optional BackupEnrichment
 reads task logs and backup content metadata (see proxmox_backups). Cursor proposals are withheld for
 incomplete scans and pending/unknown tasks, so an unfinished task is revisited.
 
@@ -48,9 +49,11 @@ import json
 import re
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
 from labwatch.config import ConfigError
 from labwatch.collectors.base import CollectionContext, FixtureMismatch, HTTPRequest, IOFailure
+from labwatch.collectors.proxmox_calendar import parse_calendar
 from labwatch.models import (
     CollectionError, CollectionOutcome, CollectionResult, ErrorCode, Observation,
     ParseStatus, RawEnvelope, Scalar, require_utc,
@@ -363,6 +366,8 @@ class TaskRecord:
     job_ids: tuple[str, ...]
     envelope: RawEnvelope
     conflict: bool = False
+    user: str | None = None
+    empty_id: bool = False
 
 
 @dataclass(frozen=True)
@@ -423,6 +428,8 @@ def parse_tasks(payload: bytes | str, *, node: str, envelope: RawEnvelope) -> tu
             guest_id=guest_id, started_at=started, ended_at=ended, result=result, exit_status=status,
             job_ids=tuple(sorted({_text(row[key]) for key in ("jobid", "job-id", "job_id") if row.get(key) is not None})),
             envelope=envelope,
+            user=_text(row["user"]) if row.get("user") is not None else None,
+            empty_id=row.get("id") == "",
         ))
     return tuple(records)
 
@@ -461,7 +468,7 @@ def parse_backup_jobs(payload: bytes | str, *, envelope: RawEnvelope) -> tuple[B
 
 
 def _merge_task(old: TaskRecord, new: TaskRecord) -> TaskRecord:
-    identity = lambda task: (task.node, task.task_kind, task.guest_id, task.started_at)
+    identity = lambda task: (task.node, task.task_kind, task.guest_id, task.started_at, task.user, task.empty_id)
     terminal = {"success", "failure"}
     conflict = old.conflict or identity(old) != identity(new) or (
         old.result in terminal and new.result in terminal
@@ -473,7 +480,10 @@ def _merge_task(old: TaskRecord, new: TaskRecord) -> TaskRecord:
                    job_ids=tuple(sorted(set(old.job_ids) | set(new.job_ids))))
 
 
-def _job_mapping(task: TaskRecord, jobs: tuple[BackupJob, ...], bindings: tuple[TaskJobBinding, ...]) -> tuple[str | None, str, set[str]]:
+def _job_mapping(
+    task: TaskRecord, jobs: tuple[BackupJob, ...], bindings: tuple[TaskJobBinding, ...],
+    zone: ZoneInfo, tolerance_minutes: int,
+) -> tuple[str | None, str, set[str]]:
     if task.task_kind != "vzdump":
         return None, "not_backup", set()
     candidates = {job.job_id for job in jobs if (job.node is None or job.node == task.node) and (
@@ -484,6 +494,20 @@ def _job_mapping(task: TaskRecord, jobs: tuple[BackupJob, ...], bindings: tuple[
         job_id = next(iter(explicit))
         if job_id in candidates:
             return job_id, "explicit", set()
+    if not explicit and not task.conflict and task.user == "root@pam" and task.empty_id:
+        matches: set[str] = set()
+        unsupported: set[str] = set()
+        for job in jobs:
+            if not job.enabled or job.job_id not in candidates:
+                continue
+            calendar = parse_calendar(job.schedule)
+            if calendar is None:
+                unsupported.add(job.job_id)
+            elif calendar.matches(task.started_at, zone, tolerance_minutes):
+                matches.add(job.job_id)
+        if len(matches) == 1 and not unsupported:
+            return next(iter(matches)), "schedule", set()
+        return None, "ambiguous" if len(matches) > 1 else "unknown", matches | unsupported
     reason = "ambiguous" if len(explicit) > 1 or len(candidates) > 1 else "unknown"
     return None, reason, candidates | explicit
 
@@ -613,8 +637,11 @@ def _collect_history(
 
     conflicted_nodes = {task.node for task in tasks.values() if task.conflict} | conflicting_sources
     uncertain_jobs: set[str] = set()
+    zone = ZoneInfo(context.config.proxmox.timezone)
     for task in sorted(tasks.values(), key=lambda item: (item.started_at, item.task_id)):
-        job_id, mapping, uncertain = _job_mapping(task, jobs, options.bindings)
+        job_id, mapping, uncertain = _job_mapping(
+            task, jobs, options.bindings, zone, context.config.proxmox.schedule_tolerance_minutes,
+        )
         uncertain_jobs.update(uncertain & configured)
         if task.conflict:
             error(task.envelope, ErrorCode.INCOMPLETE, f"{task.node}/tasks")

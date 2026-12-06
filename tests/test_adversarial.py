@@ -39,7 +39,7 @@ NTFY_SECRET = "regression-q7vt-ntfy"
 HEARTBEAT_PATH = "regression-q7vt-ping"
 HEARTBEAT_QUERY = "regression-q7vt-query"
 AUTH_VALUE = "regression-q7vt-header"
-SECRET_MARKERS = (PVE_IDENTITY, PVE_SECRET, NTFY_SECRET, HEARTBEAT_PATH, HEARTBEAT_QUERY, AUTH_VALUE)
+SECRET_MARKERS = (PVE_AUTH, PVE_SECRET, NTFY_SECRET, HEARTBEAT_PATH, HEARTBEAT_QUERY, AUTH_VALUE)
 
 
 def assert_produced_files_clean(case: unittest.TestCase, directory: Path, markers: tuple[str, ...]) -> None:
@@ -335,6 +335,7 @@ class SecretsTest(OfflineCase):
         self.assertEqual(ping.requests[0].url, heartbeat_url)
         rendered = " ".join((output.getvalue(), errors.getvalue(), logs.getvalue(), repr(config),
                              repr(results), repr(delivery), repr(ping_result), repr(caught.exception), markdown))
+        self.assertIn(PVE_IDENTITY, results[0].envelopes[0].payload)
         for marker in SECRET_MARKERS:
             self.assertFalse(marker in rendered)
         assert_produced_files_clean(self, self.data, SECRET_MARKERS)

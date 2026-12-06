@@ -183,8 +183,9 @@ def _backups(
     inventory = {(source, job): (enabled, schedule, mapping, disabled_in_week)
                  for source, job, enabled, schedule, mapping, disabled_in_week in inventories}
     outcomes: dict[tuple[str, str | None], Counter[str]] = defaultdict(Counter)
+    mappings: dict[tuple[str, str | None], Counter[str]] = defaultdict(Counter)
     exceptions = []
-    for source, job, task, at, result, unmapped, has_artifact in db.execute("""
+    for source, job, task, at, result, unmapped, has_artifact, mapping in db.execute("""
         SELECT t.source_id, t.job_id, t.task_id, coalesce(t.ended_at, t.started_at) AS event_at,
             CASE WHEN t.conflicting_copies THEN 'unknown' ELSE t.result END AS outcome,
             t.job_id IS NULL OR coalesce(t.job_mapping IN ('ambiguous', 'unknown'), false),
@@ -193,17 +194,18 @@ def _backups(
                 WHERE a.source_id = t.source_id AND a.task_id = t.task_id
                     AND a.job_id IS NOT DISTINCT FROM t.job_id AND a.result = t.result
                     AND a.task_ended_at IS NOT DISTINCT FROM t.ended_at
-            )
+            ), t.job_mapping
         FROM task_events t WHERE t.task_kind = 'vzdump' AND event_at >= ? AND event_at < ?
         ORDER BY t.source_id, t.job_id, event_at, t.task_id
     """, [start, end]).fetchall():
         counts = outcomes[source, None if unmapped else job]
+        mappings[source, None if unmapped else job][mapping or "unknown"] += 1
         counts[result] += 1
         if result == "success" and not has_artifact:
             counts["without_artifacts"] += 1
         if result != "success" or unmapped or not has_artifact:
             evidence = "Recorded" if has_artifact else "Missing"
-            exceptions.append((source, "Unassigned" if unmapped else job, task, _time(at), result, evidence))
+            exceptions.append((source, "Unassigned" if unmapped else job, task, _time(at), result, evidence, mapping or "unknown"))
 
     volume = db.execute("""
         SELECT source_id, job_id, guest_kind, guest_id, size_basis,
@@ -255,18 +257,20 @@ def _backups(
             source, job or "Unassigned", status, schedule or "Unknown", coverage,
             counts["success"], counts["failure"], counts["pending"], counts["unknown"],
             counts["without_artifacts"], week_result, share_text,
+            ", ".join(f"{method}: {count}" for method, count in sorted(mappings[source, job].items())) or "No tasks",
         ))
     return [
         "## Backup outcomes and schedule coverage", "",
         "Task counts use distinct source/task IDs. Completions use the task end time, "
         "and tasks without an end use the start time. Job status and schedule use the latest inventory. "
+        "Job mapping distinguishes explicit identity from schedule inference. "
         "Open incidents show whether configured missing-backup rules fired.",
         "",
         *_table(("Source", "Job", "Inventory status", "Schedule", "Task-query coverage", "Success", "Failed",
                  "Pending", "Unknown result", "Success without artifacts", "Weekly success evidence",
-                 "Stopped-guest share"), job_rows, "No backup jobs or task evidence in the period."),
+                 "Stopped-guest share", "Job mapping"), job_rows, "No backup jobs or task evidence in the period."),
         "### Failed tasks and other incomplete backup evidence", "",
-        *_table(("Source", "Job", "Task", "Task time (UTC)", "Outcome", "Guest artifact evidence"), exceptions,
+        *_table(("Source", "Job", "Task", "Task time (UTC)", "Outcome", "Guest artifact evidence", "Job mapping"), exceptions,
                 "No failed, pending, unknown, unassigned, or unenriched backup tasks recorded in the period."),
         "## Successful backup volume", "",
         "Job totals sum deduplicated guest artifacts within each size basis. Stopped-guest share uses "

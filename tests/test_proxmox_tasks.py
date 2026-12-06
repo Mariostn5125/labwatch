@@ -95,6 +95,100 @@ class ProxmoxTasksTest(unittest.TestCase):
     def rows(self, filename: str) -> list[dict]:
         return json.loads((FIXTURES / filename).read_text(encoding="utf-8"))["data"]
 
+    def scheduled_result(
+        self, at: str, schedule: str, *, changes: dict | None = None,
+        extra_jobs: tuple[dict, ...] = (),
+    ) -> CollectionResult:
+        started = int(datetime.fromisoformat(at).timestamp())
+        since, until = started - 3600, started + 3600
+        row = {"upid": "UPID:sample-node:00000001:00000002:00000003:vzdump::root@pam:",
+               "type": "vzdump", "id": "", "user": "root@pam", "starttime": started,
+               "endtime": started + 60, "status": "OK"}
+        row.update(changes or {})
+        job = {"id": "sample-backup", "node": "sample-node", "enabled": 1, "all": 1, "schedule": schedule}
+        exchanges = self.inventory() + (
+            self.exchange("cluster/backup", self.encoded([job, *extra_jobs])),
+            self.exchange(f"nodes/sample-node/tasks?start=0&limit=100&since={since}&until={until}&source=all",
+                          self.encoded([row])),
+            self.exchange(f"nodes/sample-node/tasks?start=0&limit=1&until={since}&source=archive",
+                          self.encoded([dict(row, starttime=since - 60, endtime=since)])),
+        )
+        transport = FixtureTransport(exchanges)
+        context = replace(self.context(transport), clock=FixedClock(instant(until)))
+        result = ProxmoxCollector(history=TaskHistory(start=instant(since))).collect(context)
+        transport.assert_exhausted()
+        return result
+
+    def assert_mapping(self, result: CollectionResult, mapping: str) -> None:
+        task, = self.records(result, "task_event").values()
+        self.assertEqual(task["job_mapping"], mapping)
+        self.assertEqual(task["job_id"], "sample-backup" if mapping == "schedule" else None)
+
+    def test_token_identities_preserve_distinct_upids_and_complete_coverage(self) -> None:
+        identities = (TOKEN.removeprefix("PVEAPIToken=").split("=")[0],
+                      "auditor@pve!other-token", "invented@pve!token", "invented@pve!secret")
+        rows = [{"upid": f"UPID:sample-node:0024152A:1A12A675:6B151564:vzcreate:151:{identity}:",
+                 "user": identity, "type": "vzcreate", "id": "151", "starttime": 1500 + index,
+                 "endtime": 1600 + index, "status": "OK"} for index, identity in enumerate(identities)]
+        result = self.collect((self.encoded(rows[:2]), self.encoded(rows[2:]), self.encoded([])))
+        tasks = self.records(result, "task_event")
+        self.assertEqual(set(tasks), {row["upid"] for row in rows})
+        self.assertTrue(all(not task["conflicting_copies"] for task in tasks.values()))
+        captured = [row for envelope in result.envelopes if envelope.entity_id == "sample-node/tasks"
+                    for row in json.loads(envelope.payload)["data"] if row.get("user")]
+        self.assertEqual(captured, rows)
+        self.assertTrue(self.records(result, "task_coverage")["sample-node/tasks"]["complete"])
+        self.assertEqual(result.outcome, CollectionOutcome.SUCCESS)
+
+    def test_weekly_schedule_maps_across_bucharest_dst_with_complete_coverage(self) -> None:
+        self.config = replace(self.config, proxmox=replace(self.config.proxmox, timezone="Europe/Bucharest"))
+        for at in ("2030-03-24T02:10:00+00:00", "2030-03-31T01:10:00+00:00",
+                   "2030-10-20T01:10:00+00:00", "2030-10-27T02:10:00+00:00"):
+            with self.subTest(at=at):
+                result = self.scheduled_result(at, "sun 04:00")
+                self.assert_mapping(result, "schedule")
+                job = self.records(result, "backup_job")["sample-backup"]
+                self.assertTrue(job["coverage_complete"])
+                self.assertTrue(job["mapping_known"])
+                self.assertEqual(result.outcome, CollectionOutcome.SUCCESS)
+
+    def test_daily_schedule_window_is_inclusive_and_configurable(self) -> None:
+        for at, expected in (("01:00:00", "schedule"), ("01:30:00", "schedule"),
+                             ("01:30:01", "unknown"), ("00:59:59", "unknown")):
+            with self.subTest(at=at):
+                self.assert_mapping(self.scheduled_result(f"2030-01-08T{at}+00:00", "01:00"), expected)
+        self.config = replace(self.config, proxmox=replace(self.config.proxmox, schedule_tolerance_minutes=5))
+        self.assert_mapping(self.scheduled_result("2030-01-08T01:06:00+00:00", "01:00"), "unknown")
+
+    def test_manual_runs_and_unsupported_calendars_stay_unknown(self) -> None:
+        for changes in ({"user": "auditor@pve!other-token", "id": "151"},
+                        {"user": "auditor@pve!other-token"}, {"id": "151"}, {"id": "sample-group"},
+                        {"id": None}, {"user": None}):
+            with self.subTest(changes=changes):
+                self.assert_mapping(self.scheduled_result("2030-01-08T01:10:00+00:00", "01:00", changes=changes), "unknown")
+        result = self.scheduled_result("2030-01-08T01:10:00+00:00", "mon *-*-1 01:00")
+        self.assert_mapping(result, "unknown")
+        self.assertFalse(self.records(result, "backup_job")["sample-backup"]["coverage_complete"])
+
+    def test_schedule_candidates_respect_enabled_node_and_ambiguity(self) -> None:
+        other = {"id": "sample-overlap", "enabled": 1, "all": 1, "schedule": "01:00"}
+        at = "2030-01-08T01:10:00+00:00"
+        result = self.scheduled_result(at, "01:00", extra_jobs=(other,))
+        self.assert_mapping(result, "ambiguous")
+        self.assertFalse(self.records(result, "backup_job")["sample-backup"]["coverage_complete"])
+        for changes in ({"enabled": 0}, {"node": "sample-other"}, {"schedule": "02:00"}):
+            with self.subTest(changes=changes):
+                self.assert_mapping(self.scheduled_result(at, "01:00", extra_jobs=(dict(other, **changes),)), "schedule")
+        self.assert_mapping(self.scheduled_result(at, "01:00", extra_jobs=(dict(other, schedule="unsupported"),)), "unknown")
+
+    def test_explicit_job_identity_takes_precedence_over_schedule(self) -> None:
+        result = self.scheduled_result("2030-01-08T01:10:00+00:00", "01:00", changes={"jobid": "sample-backup"})
+        task, = self.records(result, "task_event").values()
+        self.assertEqual(task["job_mapping"], "explicit")
+        self.assertEqual(task["job_id"], "sample-backup")
+        result = self.scheduled_result("2030-01-08T01:10:00+00:00", "01:00", changes={"jobid": "sample-missing"})
+        self.assert_mapping(result, "unknown")
+
     def test_paginated_history_deduplicates_and_preserves_task_states(self) -> None:
         result = self.collect()
         self.assertEqual(result.outcome, CollectionOutcome.SUCCESS)

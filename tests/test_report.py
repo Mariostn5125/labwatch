@@ -174,6 +174,17 @@ class ReportTest(unittest.TestCase):
     def backup_savings(self) -> str:
         return run(self.config, clock=CLOCK).split("## Backup savings\n\n", 1)[1].split("\n## ", 1)[0]
 
+    def test_schedule_mapping_is_distinct_in_job_summary_and_task_evidence(self) -> None:
+        scheduled = task("sample-scheduled", START + DAY)
+        scheduled[2]["job_mapping"] = "schedule"
+        explicit = task("sample-explicit", START + 2 * DAY)
+        self.append("mapping", NOW, job(JOB), scheduled, explicit)
+        markdown = run(self.config, clock=CLOCK)
+        self.assertIn("Job mapping", markdown)
+        self.assertIn("explicit: 1, schedule: 1", markdown)
+        self.assertIn("sample-scheduled | 2030-01-02T00:00:00Z | success | Missing | schedule", markdown)
+        self.assertIn("sample-explicit | 2030-01-03T00:00:00Z | success | Missing | explicit", markdown)
+
     def test_week_reconciles_bytes_and_reuses_forecasts_quality_and_alerts(self) -> None:
         self.complete_week()
         before = {path: path.read_bytes() for path in self.store.raw_files()}
@@ -205,7 +216,7 @@ class ReportTest(unittest.TestCase):
 
         jobs = self.cells(markdown, "source/proxmox", JOB)
         self.assertIn(["source/proxmox", JOB, "Enabled", "wed 02:00", "Complete", "1", "1", "0", "0",
-                       "0", "Success recorded", "55.00% (archive)"], jobs)
+                       "0", "Success recorded", "55.00% (archive)", "explicit: 2"], jobs)
         guests = [row for row in jobs if row[2].startswith("qemu/")]
         self.assertEqual([row[2] for row in guests], ["qemu/101", "qemu/102", "qemu/103"])
         known = [row[4] for row in guests]

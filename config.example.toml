@@ -18,6 +18,10 @@ expected_running_guests = ["sample-node/qemu/101"]
 # Exact configured entities used by alert rules (not discovered by config loading).
 storage_pools = ["sample-node/storage/sample-pool"]
 backup_jobs = ["sample-backup"]
+# Node-local calendar time zone (IANA name); defaults to UTC.
+# timezone = "Europe/Bucharest"
+# Scheduled tasks may start this many minutes after an occurrence (1..1440).
+# schedule_tolerance_minutes = 30
 
 [zfs]
 enabled = true

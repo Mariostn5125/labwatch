@@ -101,6 +101,21 @@ class ConfigTest(unittest.TestCase):
         self.assert_rejected(self.source + "\n[report]\nunknown = 3\n", "report: unknown keys")
         self.assert_rejected("report = 3\n" + self.source, "report: expected a table")
 
+    def test_proxmox_calendar_timezone_and_tolerance_are_validated(self) -> None:
+        config = self.load_text(self.source)
+        self.assertEqual(config.proxmox.timezone, "UTC")
+        self.assertEqual(config.proxmox.schedule_tolerance_minutes, 30)
+        config = self.load_text(self.source.replace("[proxmox]", '[proxmox]\ntimezone = "Europe/Bucharest"\nschedule_tolerance_minutes = 45'))
+        self.assertEqual(config.proxmox.timezone, "Europe/Bucharest")
+        self.assertEqual(config.proxmox.schedule_tolerance_minutes, 45)
+        for value in ('"Invented/Nowhere"', '"../UTC"', '"/etc/timezone"', '""', "true", "30"):
+            with self.subTest(value=value):
+                self.assert_rejected(self.source.replace("[proxmox]", f"[proxmox]\ntimezone = {value}"), "proxmox.timezone")
+        for value in ("0", "-1", "1441", "true", '"30"', "1.5"):
+            with self.subTest(value=value):
+                self.assert_rejected(self.source.replace("[proxmox]", f"[proxmox]\nschedule_tolerance_minutes = {value}"),
+                                     "proxmox.schedule_tolerance_minutes")
+
     def test_ca_files_default_to_system_trust_and_resolve_beside_config(self) -> None:
         config = self.load_text(self.source)
         self.assertIsNone(config.proxmox.ca_file)

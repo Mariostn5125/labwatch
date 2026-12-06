@@ -441,6 +441,20 @@
 - Verified the private HTTP opt-in with `./check.sh`. All 292 tests and syntax
   compilation passed. No dependencies were added.
 
+- Fixed two findings from the first PVE 9.2 live collection with synthetic
+  regressions: public token identities and UPIDs survive redaction, while the
+  secret and full Authorization value remain excluded from outputs; scheduler
+  backups can map to a unique enabled node-compatible calendar job.
+- Added `schedule` mapping, a conservative calendar parser, validated optional
+  Proxmox IANA time zone (UTC default), and configurable start tolerance
+  (30 minutes default). Reports distinguish schedule inference from explicit
+  identity. Tests cover DST changes, daily/weekly calendars, manual runs,
+  ambiguity, unsupported syntax and complete coverage.
+- Updated the example config, mapping design and adversarial findings table.
+  `./check.sh` printed `OK`: all 303 tests and syntax compilation passed,
+  including secret exclusion and the unchanged demo figures (720 GiB weekly,
+  55% stopped share, 396 GiB potential savings). No dependencies were added.
+
 ## Next
 
 - The coordinator can install the package and provision the deployment and

@@ -178,8 +178,38 @@ Collectors cover:
   backup task results. Use the read-only token and a bounded overlap since the
   last successful task cursor. Preserve each retrieval in raw data, but identify
   task records by their stable source task ID in clean tables. An unfinished task
-  is pending, not successful. Map job IDs to tasks explicitly; ambiguous matches
-  produce unknown job coverage. Report gaps if server retention cannot cover the
+  is pending, not successful. Prefer explicit `jobid`/`job-id`/`job_id` or trusted
+  task bindings (`job_mapping = explicit`). Without explicit identity, a `vzdump`
+  task from `root@pam` with an empty `id` can use `job_mapping = schedule` when
+  exactly one enabled backup job in the API inventory matches its node (or all
+  nodes) and calendar window. Include unmonitored inventory jobs as candidates
+  so they cannot create a false unique match. Manual runs with other users or
+  nonempty IDs never acquire a schedule mapping. Conflicting task copies cannot
+  acquire one either. Multiple matching jobs are `ambiguous`; absent matches and
+  unsupported calendars are `unknown`. An eligible job with an unsupported
+  calendar prevents a unique schedule inference. Uncertain candidate jobs have
+  incomplete coverage. Reports show schedule and explicit mappings separately.
+
+  Supported calendars are `<dow>[,<dow>...] HH:MM`, `<dow>..<dow> HH:MM`, daily
+  `HH:MM`, `daily` (00:00), `weekly` (mon 00:00), and bare `*/N` minute steps
+  (1..59, starting at minute zero each hour). Weekdays use lowercase `mon` through
+  `sun`; ranges include both ends and may wrap through Sunday. Other syntax is
+  unsupported, not approximated. `[proxmox] timezone` is an optional IANA name,
+  defaults to `UTC`, and is validated with standard-library `zoneinfo`. Set it
+  to the nodes' local zone; nodes collected together must share that zone.
+  `schedule_tolerance_minutes` defaults to 30 (integer 1..1440). Task start times
+  are UTC epochs; a match requires an actual scheduled instant at or before the
+  start, with elapsed time at most the tolerance, inclusive. Nonexistent local
+  times during spring DST are skipped; both repeated autumn times are eligible.
+
+  Proxmox token identities (`user@realm!tokenid`) are public task identifiers,
+  not credentials. Preserve UPIDs, user fields and other identifiers. Redact the
+  configured token secret and full Authorization value wherever echoed, including
+  strings containing the secret; continue dropping credential fields and
+  withholding header-like credential text. Token-name suffixes inside identities
+  must not be interpreted as credential field names.
+
+  Report gaps if server retention cannot cover the
   requested history. Missing backups require an expected job and complete query
   coverage; an empty response alone is insufficient.
   Also retrieve available task details/backup metadata identifying each task's

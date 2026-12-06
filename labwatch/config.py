@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import tomllib
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class ConfigError(ValueError):
@@ -71,6 +72,16 @@ class ProxmoxConfig:
     storage_pools: tuple[str, ...]
     backup_jobs: tuple[str, ...]
     ca_file: Path | None = None
+    timezone: str = "UTC"
+    schedule_tolerance_minutes: int = 30
+
+    def __post_init__(self) -> None:
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            raise ConfigError("proxmox.timezone: expected an available IANA time zone") from None
+        if type(self.schedule_tolerance_minutes) is not int or not 1 <= self.schedule_tolerance_minutes <= 1440:
+            raise ConfigError("proxmox.schedule_tolerance_minutes: expected an integer from 1 to 1440")
 
 
 @dataclass(frozen=True)
@@ -406,7 +417,7 @@ def load_config(path: str | Path) -> Config:
     ))
     proxmox = _Table(root.values["proxmox"], "proxmox", (
         "base_url", "token_file", "nodes", "expected_running_guests", "storage_pools", "backup_jobs",
-    ), ("ca_file",))
+    ), ("ca_file", "timezone", "schedule_tolerance_minutes"))
     zfs = _Table(root.values["zfs"], "zfs", ("enabled", "pools"))
     gpu = _Table(root.values["gpu"], "gpu", ("enabled",))
     quality = _Table(root.values["quality"], "quality", ("max_age_seconds", "max_gap_seconds"))
@@ -424,6 +435,8 @@ def load_config(path: str | Path) -> Config:
             proxmox.strings("nodes"), proxmox.strings("expected_running_guests", simple_ids=False),
             proxmox.strings("storage_pools", simple_ids=False), proxmox.strings("backup_jobs"),
             proxmox.path("ca_file", path.parent) if "ca_file" in proxmox.values else None,
+            proxmox.text("timezone") if "timezone" in proxmox.values else "UTC",
+            proxmox.positive("schedule_tolerance_minutes") if "schedule_tolerance_minutes" in proxmox.values else 30,
         ),
         zfs=ZFSConfig(zfs.boolean("enabled"), zfs.strings("pools")),
         gpu=GPUConfig(gpu.boolean("enabled")),
