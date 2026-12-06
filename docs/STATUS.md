@@ -430,6 +430,10 @@
   replays used to check repeatability.
 - The full `./check.sh` gate printed `OK` after 66.25 s wall time.
   All 282 tests and syntax compilation passed without new dependencies.
+- The weekly report now ranks stopped guests by recorded backup bytes, lists
+  partial stops and unknown states, and estimates savings for the displayed
+  guests. The demo shows 396 GiB in potential savings and a projected 0% stopped
+  share from its 720 GiB week with 55% stopped volume.
 
 ## Next
 

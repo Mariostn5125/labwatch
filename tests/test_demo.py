@@ -92,6 +92,12 @@ class DemoReplayTest(unittest.TestCase):
         self.assertIn(f"{expected['stopped_archive_bytes']:,} B (396.00 GiB)", total)
         share = f"{expected['stopped_percent']:.2f}% (archive)"
         self.assertTrue(any(f"| {expected['weekly_job']} |" in line and share in line for line in report))
+        savings = report[report.index("## Backup savings") + 1:report.index("## Guest and service availability")]
+        ranked = [line.split(" | ") for line in savings if line.startswith("| qemu/")]
+        self.assertEqual([row[0].removeprefix("| ") for row in ranked], expected["backup_savings_guests"])
+        self.assertEqual([row[4] for row in ranked], ["30.00%", "25.00%"])
+        self.assertIn(f"**Potential weekly saving** — {expected['stopped_archive_bytes']:,} B (396.00 GiB).", savings)
+        self.assertIn("**Known stopped share after exclusion** — 0.00%.", savings)
         self.assertTrue(any("6 / 7 (missing coverage)" in line and "| source/http |" in line for line in report))
 
     def test_each_of_four_weekly_tasks_has_the_expected_normalized_artifacts(self) -> None:

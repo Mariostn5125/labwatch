@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from html import escape
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 import duckdb
 
@@ -288,6 +289,124 @@ def _backups(
     ]
 
 
+class _GuestBackupVolume(NamedTuple):
+    source: str
+    kind: str
+    guest_id: int
+    jobs: list[str | None]
+    artifacts: int
+    total_bytes: int | None
+    stopped_bytes: int
+    size_bases: list[str] | None
+    unknown_state: bool
+    seen_stopped: bool
+    seen_other_state: bool
+    transitioned: bool
+    last_running: datetime | None
+
+    @property
+    def label(self) -> str:
+        return f"{self.kind}/{self.guest_id}"
+
+
+def _backup_savings(
+    db: duckdb.DuckDBPyConnection, start: datetime, end: datetime, max_rows: int,
+) -> list[str]:
+    # Match the successful, deduplicated artifact population of weekly_backup_volume.
+    # Count states independently of bytes so zero-sized and unmeasured artifacts still matter.
+    guests = [_GuestBackupVolume(*row) for row in db.execute("""
+        WITH successful_artifacts AS (
+            SELECT a.* FROM backup_artifacts a
+            WHERE a.volume_category = 'successful' AND a.result = 'success' AND a.task_ended_at < $end
+                AND NOT EXISTS (
+                    SELECT 1 FROM task_events t WHERE t.source_id = a.source_id AND t.task_id = a.task_id
+                        AND (t.result <> 'success' OR t.conflicting_copies
+                            OR t.ended_at IS DISTINCT FROM a.task_ended_at OR t.job_id IS DISTINCT FROM a.job_id)
+                )
+        ), volumes AS (
+            SELECT source_id, guest_kind, guest_id, list(DISTINCT job_id ORDER BY job_id) AS jobs,
+                count(*) AS artifacts, sum(backup_size_bytes) AS total_bytes,
+                coalesce(sum(backup_size_bytes) FILTER (WHERE guest_state_at_backup = 'stopped'), 0) AS stopped_bytes,
+                list(DISTINCT size_basis ORDER BY size_basis) FILTER (WHERE backup_size_bytes IS NOT NULL) AS size_bases,
+                bool_or(guest_state_at_backup IS NULL OR guest_state_at_backup = 'unknown') AS unknown_state,
+                count(*) FILTER (WHERE guest_state_at_backup = 'stopped') > 0 AS seen_stopped,
+                count(*) FILTER (WHERE guest_state_at_backup IN ('running', 'paused')) > 0 AS seen_other_state
+            FROM successful_artifacts WHERE task_ended_at >= $start
+            GROUP BY source_id, guest_kind, guest_id
+        ), history AS (
+            SELECT source_id, guest_kind, guest_id, state, least(collected_at, observed_at) AS evidence_at,
+                true AS is_sample FROM guest_samples WHERE least(collected_at, observed_at) < $end
+            UNION ALL
+            SELECT source_id, guest_kind, guest_id, 'running', coalesce(state_observed_at, started_at), false
+            FROM successful_artifacts WHERE guest_state_at_backup = 'running'
+        ), guest_history AS (
+            SELECT source_id, guest_kind, guest_id,
+                max(evidence_at) FILTER (WHERE state = 'running' AND evidence_at < $end) AS last_running,
+                count(*) FILTER (WHERE is_sample AND evidence_at >= $start AND state = 'stopped') > 0 AS seen_stopped,
+                count(*) FILTER (WHERE is_sample AND evidence_at >= $start AND state <> 'stopped') > 0 AS seen_other_state
+            FROM history GROUP BY source_id, guest_kind, guest_id
+        ), transitions AS (
+            SELECT DISTINCT source_id, guest_kind, guest_id FROM task_events
+            JOIN (VALUES ('qmstart', 'qemu'), ('qmstop', 'qemu'), ('qmshutdown', 'qemu'),
+                         ('vzstart', 'lxc'), ('vzstop', 'lxc'), ('vzshutdown', 'lxc')) AS power(task_kind, guest_kind)
+                USING (task_kind)
+            WHERE result = 'success' AND NOT coalesce(conflicting_copies, false)
+                AND ended_at >= $start AND ended_at < $end
+        )
+        SELECT v.source_id, v.guest_kind, v.guest_id, v.jobs, v.artifacts, v.total_bytes, v.stopped_bytes,
+            v.size_bases, v.unknown_state, v.seen_stopped OR coalesce(h.seen_stopped, false),
+            v.seen_other_state OR coalesce(h.seen_other_state, false), t.guest_id IS NOT NULL, h.last_running
+        FROM volumes v LEFT JOIN guest_history h USING (source_id, guest_kind, guest_id)
+        LEFT JOIN transitions t USING (source_id, guest_kind, guest_id)
+        ORDER BY v.guest_id, v.source_id, v.guest_kind
+    """, {"start": start, "end": end}).fetchall()]
+
+    unknown = [guest.label for guest in guests if guest.unknown_state]
+    partial = [guest.label for guest in guests if not guest.unknown_state
+               and (guest.transitioned or (guest.seen_stopped and guest.seen_other_state))]
+    stopped = [guest for guest in guests if not guest.unknown_state and guest.seen_stopped
+               and not guest.seen_other_state and not guest.transitioned]
+    stopped.sort(key=lambda guest: (guest.total_bytes is None, -(guest.total_bytes or 0), guest.guest_id))
+    shown = stopped[:max_rows]
+    bases = {basis for guest in guests for basis in guest.size_bases or ()}
+    comparable = bases in ({"archive"}, {"logical"})
+    total = sum(guest.total_bytes or 0 for guest in guests)
+    lines = ["## Backup savings", ""]
+    if shown:
+        lines.extend([
+            "Ranked guests were stopped in the recorded evidence for the week. Shares and estimates use "
+            "recorded successful backup bytes in a single archive or logical size basis.", "",
+            *_table(("Guest ID", "Job IDs", "Artifacts", "Recorded bytes", "Share of week",
+                     "Last seen running (UTC)", "Suggestion", "Estimated weekly saving"), (
+                (guest.label, ", ".join(job or "Unassigned" for job in guest.jobs), guest.artifacts,
+                 _bytes(guest.total_bytes),
+                 f"{guest.total_bytes / total:.2%}" if comparable and total and guest.total_bytes is not None else "Unknown",
+                 _time(guest.last_running), "Consider excluding this guest from the backup jobs listed.",
+                 _bytes(guest.total_bytes if comparable else None))
+                for guest in shown
+            ), ""),
+        ])
+        if len(stopped) > len(shown):
+            lines.extend([f"Showing {len(shown)} of {len(stopped)} stopped guests. Savings cover the guests shown.", ""])
+        if comparable:
+            saving = sum(guest.total_bytes or 0 for guest in shown)
+            remaining = total - saving
+            stopped_after = sum(guest.stopped_bytes for guest in guests) - saving
+            share = f"{stopped_after / remaining:.2%}" if remaining else "Unknown (no remaining recorded bytes)"
+            lines.extend([f"**Potential weekly saving** — {_bytes(saving)}.",
+                          f"**Known stopped share after exclusion** — {share}.", ""])
+        else:
+            lines.extend(["**Potential weekly saving** and **known stopped share after exclusion** are unknown "
+                          "without recorded bytes in a single archive or logical size basis.", ""])
+    else:
+        lines.extend(["No stopped guests were backed up this week.", ""])
+    if partial:
+        lines.extend(["**Partially stopped** — " + ", ".join(partial) + ".", ""])
+    if unknown:
+        lines.extend(["**State unknown** — " + ", ".join(unknown) + ".", ""])
+    return lines
+
+
 def _availability(db: duckdb.DuckDBPyConnection, config: Config, start: datetime, end: datetime) -> list[str]:
     guests = {entity: (running, stopped, paused) for entity, running, stopped, paused in db.execute("""
         SELECT entity_id, count(*) FILTER (WHERE state = 'running'),
@@ -432,6 +551,7 @@ def run(config: Config, *, clock: Clock, output: Path | None = None) -> str:
                 *_collections(db, config, start, end, as_of),
                 *_pools(db, config, forecasts, start, end),
                 *_backups(db, config, start, end, as_of),
+                *_backup_savings(db, start, end, config.report.backup_savings_max_rows),
                 *_availability(db, config, start, end),
                 *_gpu(db, config, start, end),
                 *_quality_and_incidents(evaluation, start, end, as_of),

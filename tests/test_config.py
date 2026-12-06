@@ -85,6 +85,18 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(config.heartbeat.enabled)
         self.assertIsNone(config.heartbeat.url)
 
+    def test_backup_savings_row_limit_is_optional_and_positive(self) -> None:
+        self.assertEqual(self.load_text(self.source).report.backup_savings_max_rows, 10)
+        self.assertEqual(self.load_text(self.source + "\n[report]\n").report.backup_savings_max_rows, 10)
+        config = self.load_text(self.source + "\n[report]\nbackup_savings_max_rows = 3\n")
+        self.assertEqual(config.report.backup_savings_max_rows, 3)
+        for value in ("0", "-1", "true", '"3"', "1.5"):
+            with self.subTest(value=value):
+                self.assert_rejected(self.source + f"\n[report]\nbackup_savings_max_rows = {value}\n",
+                                     r"report\.backup_savings_max_rows: expected a positive integer")
+        self.assert_rejected(self.source + "\n[report]\nunknown = 3\n", "report: unknown keys")
+        self.assert_rejected("report = 3\n" + self.source, "report: expected a table")
+
     def test_ca_files_default_to_system_trust_and_resolve_beside_config(self) -> None:
         config = self.load_text(self.source)
         self.assertIsNone(config.proxmox.ca_file)

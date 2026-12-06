@@ -103,6 +103,11 @@ class HeartbeatConfig:
     token_file: SecretFile | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True)
+class ReportConfig:
+    backup_savings_max_rows: int = 10
+
+
 class AlertKind(StrEnum):
     POOL_USAGE = "pool_usage"
     POOL_FULL_WITHIN = "pool_full_within"
@@ -140,6 +145,7 @@ class Config:
     ntfy: NtfyConfig
     alerts: tuple[AlertConfig, ...]
     heartbeat: HeartbeatConfig = HeartbeatConfig()
+    report: ReportConfig = ReportConfig()
 
 
 class _Table:
@@ -369,7 +375,7 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"cannot read valid TOML configuration: {path}") from None
     root = _Table(document, "config", (
         "runtime", "proxmox", "zfs", "gpu", "services", "quality", "forecast", "ntfy", "alerts",
-    ), ("heartbeat",))
+    ), ("heartbeat", "report"))
     runtime = _Table(root.values["runtime"], "runtime", (
         "data_dir", "collection_interval_seconds", "http_timeout_seconds", "max_attempts",
     ))
@@ -381,6 +387,7 @@ def load_config(path: str | Path) -> Config:
     quality = _Table(root.values["quality"], "quality", ("max_age_seconds", "max_gap_seconds"))
     forecast = _Table(root.values["forecast"], "forecast", ("window_days", "minimum_days", "minimum_samples"))
     ntfy = _Table(root.values["ntfy"], "ntfy", ("base_url", "topic"), ("token_file",))
+    report = _Table(root.values.get("report", {}), "report", (), ("backup_savings_max_rows",))
     config = Config(
         runtime=RuntimeConfig(
             runtime.path("data_dir", path.parent), runtime.positive("collection_interval_seconds"),
@@ -412,6 +419,8 @@ def load_config(path: str | Path) -> Config:
             for index, value in enumerate(_records(root.values["alerts"], "alerts"))
         ),
         heartbeat=_heartbeat(root.values["heartbeat"], path.parent) if "heartbeat" in root.values else HeartbeatConfig(),
+        report=ReportConfig(report.positive("backup_savings_max_rows"))
+        if "backup_savings_max_rows" in report.values else ReportConfig(),
     )
     if config.forecast.minimum_days > config.forecast.window_days:
         raise ConfigError("forecast.minimum_days: must not exceed window_days")

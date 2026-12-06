@@ -422,6 +422,22 @@ Show bytes and GiB (2^30 bytes), with an explicit size basis and UTC window.
 Empty periods render an explicit no-data section. Sort output stably
 and inject the clock for exact fixture comparisons.
 
+The Backup savings section ranks guests whose successful backup artifacts all
+show a stopped state, ordered by recorded bytes descending and numeric guest ID
+ascending. A guest with any unknown artifact state is listed under State unknown.
+Guests with evidence of both stopped and other states, or a successful start or
+stop task during the window, are listed under Partially stopped. Guest samples
+can reveal activity between backups. The last seen running time uses samples and
+artifact state evidence before the end of the report window.
+
+Optional `[report].backup_savings_max_rows` is a positive integer and defaults
+to 10. It caps the ranked recommendations. Potential weekly saving sums the
+recorded bytes of the displayed guests as an estimate for excluding them from
+their backup jobs. The projected stopped share subtracts that saving from both
+the recorded stopped bytes and the recorded total bytes. Shares and savings use
+known measurements in a single archive or logical size basis. The section gives
+advice only.
+
 `labwatch report --config PATH` writes to stdout. Add `--output PATH` to replace
 a Markdown file atomically. The command returns 0 when it produces the report,
 including when it reports quality failures or an empty week. Operational and
@@ -493,7 +509,8 @@ the production default data path, populated output directories, and nested
 paths inside initialized telemetry directories.
 
 Acceptance is deterministic: the final report reproduces the made-up 720 GiB and 55%
-stopped for the reference weekly job, identifies the failed backup and stopped
+stopped for the reference weekly job, recommends reviewing 396 GiB of potential
+weekly savings, and identifies the failed backup and stopped
 monitoring guest, and explains the pool forecast and stale source. Fake ntfy
 contains storage, backup failure, stopped-guest, backup-volume and grouped
 monitoring incidents; a repeated evaluation inside cooldown sends no duplicates.

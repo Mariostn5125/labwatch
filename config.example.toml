@@ -43,6 +43,10 @@ window_days = 30
 minimum_days = 7
 minimum_samples = 7
 
+[report]
+# Optional. Maximum ranked guests in the weekly Backup savings section.
+backup_savings_max_rows = 10
+
 [ntfy]
 base_url = "https://example.com"
 topic = "sample-topic"

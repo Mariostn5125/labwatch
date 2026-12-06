@@ -25,7 +25,8 @@
     ],
     "weekly_archive_bytes": 773094113280,
     "stopped_archive_bytes": 425201762304,
-    "stopped_percent": 55
+    "stopped_percent": 55,
+    "backup_savings_guests": ["qemu/102", "qemu/103"]
   },
   "recordings": {
     "node": {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/status","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":{\"cpu\":0.21,\"memory\":{\"used\":4294967296,\"total\":17179869184},\"uptime\":86400}}"}},

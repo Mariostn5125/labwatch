@@ -66,6 +66,13 @@ def job(
     }
 
 
+def guest_sample(guest_id: int, state: str) -> ObservationFields:
+    return "guest_status", f"sample-node/qemu/{guest_id}", {
+        "node_id": "sample-node", "guest_id": guest_id, "guest_kind": "qemu", "state": state,
+        "cpu_percent": 2.0, "memory_used_bytes": GIB, "memory_total_bytes": 2 * GIB,
+    }
+
+
 class ReportTest(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(TemporaryDirectory(dir=ROOT)))
@@ -164,6 +171,9 @@ class ReportTest(unittest.TestCase):
         rows = [line.strip("|").strip().split(" | ") for line in markdown.splitlines() if line.startswith("| ")]
         return [row for row in rows if row[:len(prefix)] == list(prefix)]
 
+    def backup_savings(self) -> str:
+        return run(self.config, clock=CLOCK).split("## Backup savings\n\n", 1)[1].split("\n## ", 1)[0]
+
     def test_week_reconciles_bytes_and_reuses_forecasts_quality_and_alerts(self) -> None:
         self.complete_week()
         before = {path: path.read_bytes() for path in self.store.raw_files()}
@@ -202,6 +212,12 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(known, [f"{value * GIB:,} B ({value:.2f} GiB)" for value in (216, 180, 324)])
         total, = self.cells(markdown, "source/proxmox", JOB, "Job total", "archive")
         self.assertEqual(total[4:6], ["773,094,113,280 B (720.00 GiB)", "425,201,762,304 B (396.00 GiB)"])
+        savings = markdown.split("## Backup savings\n\n", 1)[1].split("\n## ", 1)[0]
+        ranked_rows = self.cells(savings, "qemu/101") + self.cells(savings, "qemu/102")
+        self.assertEqual([row[4] for row in ranked_rows], ["30.00%", "25.00%"])
+        self.assertEqual([row[3] for row in ranked_rows], [row[-1] for row in ranked_rows])
+        self.assertIn(f"**Potential weekly saving** — {total[5]}.", savings)
+        self.assertIn("**Known stopped share after exclusion** — 0.00%.", savings)
         with duckdb.connect(str(self.store.data_dir / "analytics.duckdb"), read_only=True) as db:
             total_bytes, = db.execute("""
                 SELECT sum(total_bytes) FROM weekly_backup_volume WHERE job_id = ?
@@ -211,6 +227,81 @@ class ReportTest(unittest.TestCase):
             """, [START, END, JOB]).fetchone()
         self.assertEqual(count, 2)
         self.assertEqual(total_bytes, sum(int(size.split()[0].replace(",", "")) for size in known))
+
+    def test_backup_savings_rank_by_bytes_then_numeric_guest_id(self) -> None:
+        self.append("last-running", START - DAY, guest_sample(20, "running"))
+        self.append("after-window", END, guest_sample(20, "running"))
+        self.append(
+            "savings-ranking", NOW, task("sample-first", START),
+            artifact("sample-first", 12, START, 4 * GIB, "stopped"),
+            artifact("sample-first", 9, START, 4 * GIB, "stopped"),
+            artifact("sample-first", 20, START, 3 * GIB, "stopped"),
+            task("sample-second", END - DAY, job="sample-extra"),
+            artifact("sample-second", 20, END - DAY, 9 * GIB, "stopped", job_id="sample-extra"),
+        )
+        savings = self.backup_savings()
+        rows = [row for row in self.cells(savings) if row[0].startswith("qemu/")]
+        self.assertEqual([row[0] for row in rows], ["qemu/20", "qemu/9", "qemu/12"])
+        self.assertEqual(rows[0][1:6], [f"{JOB}, sample-extra", "2", f"{12 * GIB:,} B (12.00 GiB)",
+                                        "60.00%", "2029-12-31T00:00:00Z"])
+        self.assertEqual(rows[1][5], "Unknown")
+        self.assertTrue(all(row[-2].startswith("Consider ") for row in rows))
+        self.assertIn("Unknown (no remaining recorded bytes)", savings)
+
+    def test_backup_savings_unknown_artifact_state_takes_precedence(self) -> None:
+        self.append(
+            "savings-unknown", NOW, task("sample-first", START),
+            artifact("sample-first", 101, START, 5 * GIB, "stopped"),
+            artifact("sample-first", 102, START, 4 * GIB, "stopped"),
+            artifact("sample-first", 103, START, 3 * GIB, "stopped"),
+            task("sample-second", END - DAY),
+            artifact("sample-second", 101, END - DAY, 0, "unknown"),
+            artifact("sample-second", 102, END - DAY, None, None, basis="unknown"),
+        )
+        self.append("unknown-running", START + DAY, guest_sample(101, "running"))
+        savings = self.backup_savings()
+        self.assertIn("**State unknown** — qemu/101, qemu/102.", savings)
+        self.assertFalse(self.cells(savings, "qemu/101") or self.cells(savings, "qemu/102"))
+        self.assertNotIn("**Partially stopped**", savings)
+        ranked, = self.cells(savings, "qemu/103")
+        self.assertEqual(ranked[4], "25.00%")
+        self.assertIn(f"**Potential weekly saving** — {3 * GIB:,} B (3.00 GiB).", savings)
+
+    def test_backup_savings_lists_partial_stops_without_suggestions(self) -> None:
+        kind, entity, fields = task("sample-power", START + DAY)
+        self.append(
+            "savings-partial", NOW, task("sample-first", START),
+            artifact("sample-first", 101, START, 6 * GIB, "stopped"),
+            artifact("sample-first", 102, START, 8 * GIB, "stopped"),
+            artifact("sample-first", 103, START, 12 * GIB, "stopped"),
+            artifact("sample-first", 104, START, 10 * GIB, "stopped"),
+            (kind, entity, fields | {"task_kind": "qmstart", "guest_id": 103, "job_id": None}),
+            task("sample-second", START + DAY),
+            artifact("sample-second", 101, START + DAY, 0, "running"),
+        )
+        self.append("partial-running", END - DAY, guest_sample(102, "running"))
+        savings = self.backup_savings()
+        self.assertIn("**Partially stopped** — qemu/101, qemu/102, qemu/103.", savings)
+        rows = [row for row in self.cells(savings) if row[0].startswith("qemu/")]
+        self.assertEqual([row[0] for row in rows], ["qemu/104"])
+        self.assertIn("**Known stopped share after exclusion** — 100.00%.", savings)
+
+    def test_backup_savings_cap_limits_rows_and_potential_saving(self) -> None:
+        with self.config_path.open("a", encoding="utf-8") as config:
+            config.write("\n[report]\nbackup_savings_max_rows = 1\n")
+        self.config = load_config(self.config_path)
+        self.append(
+            "savings-cap", NOW, task("sample-first", START),
+            artifact("sample-first", 101, START, 216 * GIB, "stopped"),
+            artifact("sample-first", 102, START, 180 * GIB, "stopped"),
+            artifact("sample-first", 103, START, 324 * GIB, "running"),
+        )
+        savings = self.backup_savings()
+        self.assertTrue(self.cells(savings, "qemu/101"))
+        self.assertFalse(self.cells(savings, "qemu/102"))
+        self.assertIn("Showing 1 of 2 stopped guests.", savings)
+        self.assertIn(f"**Potential weekly saving** — {216 * GIB:,} B (216.00 GiB).", savings)
+        self.assertIn(f"**Known stopped share after exclusion** — {180 / (720 - 216):.2%}.", savings)
 
     def test_failed_partial_bytes_and_unknown_partial_size_are_separate(self) -> None:
         self.complete_week()
@@ -252,6 +343,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Unknown (mixed_backup_size_basis)", text)
         self.assertIn("Job total | archive | 2,147,483,648 B (2.00 GiB)", text)
         self.assertIn("Job total | logical | 5,368,709,120 B (5.00 GiB)", text)
+        self.assertIn("**Potential weekly saving** and **known stopped share after exclusion** are unknown", text)
 
         self.append("unenriched", NOW, job("sample-missing"), task("sample-no-artifact", START, job="sample-missing"))
         text = run(self.config, clock=CLOCK)
@@ -267,6 +359,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("### No data\n\nNo usable telemetry in this reporting period.", markdown)
         self.assertIn("No collection runs started in the period.", markdown)
         self.assertIn("No successful backup artifacts recorded in the period.", markdown)
+        self.assertIn("## Backup savings\n\nNo stopped guests were backed up this week.\n", markdown)
 
     def test_cli_writes_stdout_or_atomic_file_without_delivery_or_secret_access(self) -> None:
         output = self.directory / "report.md"
