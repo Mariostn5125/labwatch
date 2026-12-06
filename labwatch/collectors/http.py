@@ -44,7 +44,7 @@ class HTTPCollector:
         for sequence, service in enumerate(services):
             request = ProbeRequest(
                 "GET", service.url, timeout_seconds=context.config.runtime.http_timeout_seconds,
-                max_response_bytes=MAX_RESPONSE_BYTES,
+                max_response_bytes=MAX_RESPONSE_BYTES, ca_file=service.ca_file,
             )
             status_code: int | None = None
             response_size_bytes: int | None = None

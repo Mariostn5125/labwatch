@@ -14,3 +14,6 @@ labwatch = "labwatch.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["labwatch*"]
+
+[tool.setuptools.package-data]
+labwatch = ["demo_data/*.json", "demo_data/*.toml"]

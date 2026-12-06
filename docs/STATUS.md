@@ -399,11 +399,24 @@
   failed checks, failed delivery, and disabled heartbeats.
 - Verified milestone 19 with `./check.sh`. All 252 tests and syntax compilation
   passed offline. No dependencies were added.
+- Completed milestone 20. `labwatch demo` replays 28 days of packaged synthetic
+  collector recordings through the scheduled pipeline with an injected UTC
+  clock, offline delivery, and heartbeat disabled. It retains the Markdown
+  report, recorded ntfy attempts, and replay data in an isolated output directory.
+- Demo tests reproduce the 87% pool, 36-hour stale service source, failed backup,
+  and 720 GiB weekly total with a 55% stopped-guest share. They exercise task
+  deduplication, notification retry and cooldown, output repeatability, and
+  replay with sockets, subprocesses, and secret file access blocked.
+- Added optional PEM trust files for Proxmox and HTTPS probes while retaining
+  certificate and hostname verification. Scheduled exceptions now report
+  their class names. Added offline tests for both review fixes.
+- Verified milestone 20 with `./check.sh`. All 263 tests and syntax compilation
+  passed. The built wheel contains the demo config and manifest.
 
 ## Next
 
-- Implement the multi-week synthetic dataset and offline replay command in
-  milestone 20.
+- The coordinator can install the package and provision the deployment and
+  external heartbeat checker.
 
 ## Blocked
 

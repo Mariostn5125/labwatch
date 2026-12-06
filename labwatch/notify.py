@@ -10,7 +10,7 @@ import socket
 import ssl
 import time
 from urllib.parse import quote, urlsplit, urlunsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import duckdb
 
@@ -98,7 +98,7 @@ def _create_tables(db: duckdb.DuckDBPyConnection) -> None:
     """)
 
 
-def _enqueue(db: duckdb.DuckDBPyConnection, incident: Incident, as_of: datetime) -> None:
+def _enqueue(db: duckdb.DuckDBPyConnection, incident: Incident, as_of: datetime, delivery_id: str) -> None:
     family, priority = _FAMILY_DETAILS[incident.family]
     title = f"Labwatch: {family} - {incident.entity}"
     lines = []
@@ -112,7 +112,6 @@ def _enqueue(db: duckdb.DuckDBPyConnection, incident: Incident, as_of: datetime)
         ))
     body = "\n".join(lines)
     payload_hash = sha256(json.dumps([title, priority, body]).encode("utf-8")).hexdigest()
-    delivery_id = str(uuid4())
     db.execute("""
         INSERT INTO alert_outbox (delivery_id, incident_key, payload_hash, title, priority, body, queued_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -121,6 +120,7 @@ def _enqueue(db: duckdb.DuckDBPyConnection, incident: Incident, as_of: datetime)
 
 def _queue(
     db: duckdb.DuckDBPyConnection, incidents: tuple[Incident, ...], as_of: datetime, *, evaluation_failed: bool,
+    delivery_id_factory: Callable[[], UUID],
 ) -> set[str]:
     suppressed: set[str] = set()
     db.begin()
@@ -143,7 +143,7 @@ def _queue(
         if last_sent_at is not None and (as_of - last_sent_at).total_seconds() < incident.cooldown_seconds:
             suppressed.add(incident.key)
         elif incident.key not in outstanding:
-            _enqueue(db, incident, as_of)
+            _enqueue(db, incident, as_of, str(delivery_id_factory()))
     # Commit the queue before any request can reach ntfy.
     db.commit()
     return suppressed
@@ -229,7 +229,7 @@ def _deliver(
 
 def run(
     config: Config, *, http: HTTPTransport | None = None, clock: Clock | None = None,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] = time.sleep, delivery_id_factory: Callable[[], UUID] | None = None,
 ) -> DeliveryResult:
     """Refresh evidence, queue due incidents and deliver outstanding messages under one lock."""
     store = RawStore(config.runtime.data_dir)
@@ -254,6 +254,7 @@ def run(
             "autoinstall_known_extensions": "false", "TimeZone": "UTC",
         }) as db:
             _create_tables(db)
-            suppressed = _queue(db, incidents, as_of, evaluation_failed=evaluation_failed)
+            suppressed = _queue(db, incidents, as_of, evaluation_failed=evaluation_failed,
+                                delivery_id_factory=delivery_id_factory or uuid4)
             delivery = _deliver(db, config, transport, suppressed, now, sleep)
     return DeliveryResult(delivery.sent, delivery.suppressed, delivery.failures, evaluation_failed)

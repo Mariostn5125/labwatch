@@ -54,6 +54,7 @@ class ProxmoxConfig:
     expected_running_guests: tuple[str, ...]
     storage_pools: tuple[str, ...]
     backup_jobs: tuple[str, ...]
+    ca_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class ServiceConfig:
     id: str
     url: str
     expected_status: int
+    ca_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -257,12 +259,16 @@ def _unique_ids(records: tuple[ServiceConfig, ...] | tuple[AlertConfig, ...], lo
         raise ConfigError(f"{location}: duplicate IDs")
 
 
-def _service(value: object, index: int) -> ServiceConfig:
-    table = _Table(value, f"services[{index}]", ("id", "url", "expected_status"))
+def _service(value: object, index: int, base_dir: Path) -> ServiceConfig:
+    table = _Table(value, f"services[{index}]", ("id", "url", "expected_status"), ("ca_file",))
     status = table.positive("expected_status")
     if not 100 <= status <= 599:
         raise ConfigError(f"{table.location}.expected_status: expected an HTTP status from 100 to 599")
-    return ServiceConfig(table.identifier("id"), table.url("url", https=False), status)
+    url = table.url("url", https=False)
+    ca_file = table.path("ca_file", base_dir) if "ca_file" in table.values else None
+    if ca_file is not None and urlsplit(url).scheme != "https":
+        raise ConfigError(f"{table.location}.ca_file: requires an HTTPS URL")
+    return ServiceConfig(table.identifier("id"), url, status, ca_file)
 
 
 def _heartbeat(value: object, base_dir: Path) -> HeartbeatConfig:
@@ -369,7 +375,7 @@ def load_config(path: str | Path) -> Config:
     ))
     proxmox = _Table(root.values["proxmox"], "proxmox", (
         "base_url", "token_file", "nodes", "expected_running_guests", "storage_pools", "backup_jobs",
-    ))
+    ), ("ca_file",))
     zfs = _Table(root.values["zfs"], "zfs", ("enabled", "pools"))
     gpu = _Table(root.values["gpu"], "gpu", ("enabled",))
     quality = _Table(root.values["quality"], "quality", ("max_age_seconds", "max_gap_seconds"))
@@ -384,11 +390,12 @@ def load_config(path: str | Path) -> Config:
             proxmox.url("base_url", https=True), SecretFile(proxmox.path("token_file", path.parent)),
             proxmox.strings("nodes"), proxmox.strings("expected_running_guests", simple_ids=False),
             proxmox.strings("storage_pools", simple_ids=False), proxmox.strings("backup_jobs"),
+            proxmox.path("ca_file", path.parent) if "ca_file" in proxmox.values else None,
         ),
         zfs=ZFSConfig(zfs.boolean("enabled"), zfs.strings("pools")),
         gpu=GPUConfig(gpu.boolean("enabled")),
         services=tuple(
-            _service(value, index)
+            _service(value, index, path.parent)
             for index, value in enumerate(_records(root.values["services"], "services"))
         ),
         quality=QualityConfig(quality.positive("max_age_seconds"), quality.positive("max_gap_seconds")),

@@ -195,12 +195,12 @@ cooldown_seconds = 86400
     def test_collection_crash_still_evaluates_stale_evidence(self) -> None:
         self.assertEqual(self.invoke("collect", ScheduleTransport(exchanges()))[0], 0)
         transport = ScheduleTransport(())
-        with patch.object(pipeline, "collect", side_effect=RuntimeError("synthetic private diagnostic")), \
+        with patch.object(pipeline, "collect", side_effect=KeyError("synthetic private diagnostic")), \
              patch.object(heartbeat, "deliver", wraps=heartbeat.deliver) as deliver:
             code, _, errors = self.invoke("run", transport, clock=FixedClock(NOW + timedelta(hours=2)),
                                           fixture_runner=FixtureRunner(()))
         self.assertEqual(code, 1)
-        self.assertIn("collect failed", errors)
+        self.assertIn("collect failed (KeyError)", errors)
         self.assertNotIn("synthetic private diagnostic", errors)
         deliver.assert_called_once()
         self.assertFalse(deliver.call_args.args[1].collect_succeeded)
@@ -230,7 +230,8 @@ cooldown_seconds = 86400
         with patch.object(forecast, "run", side_effect=RuntimeError("synthetic private diagnostic")):
             code, _, errors = self.invoke("run", transport)
         self.assertEqual(code, 1)
-        self.assertEqual(errors, "labwatch: forecast failed\n")
+        self.assertEqual(errors, "labwatch: forecast failed (RuntimeError)\n")
+        self.assertNotIn("synthetic private diagnostic", errors)
         self.assertEqual([request.url for request in transport.posts], [NTFY])
 
     def test_unavailable_telemetry_sends_explicit_monitoring_incident(self) -> None:

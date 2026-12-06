@@ -7,7 +7,13 @@
 2. Copy `config.example.toml` to `/etc/labwatch/config.toml` and provision the
    configured token files under `/etc/labwatch`. Give the `labwatch` group read
    access to the config and credentials and restrict access for other users.
-   Use a read-only Proxmox API token and a certificate trusted by the host.
+   Use a read-only Proxmox API token. If Proxmox uses a private CA or a
+   self-signed certificate, set `[proxmox].ca_file` to a PEM file containing
+   the trusted CA or self-signed certificate. HTTPS probes can set their own
+   `ca_file` in the corresponding `[[services]]` entry. Relative paths resolve
+   beside the config file and must be readable by the service account.
+   With no `ca_file`, the client uses the system trust store. Certificate and
+   hostname verification remain enabled with either trust store.
    Keep the default data directory at `/var/lib/labwatch`. The service units
    create it for the service account.
 3. Install both service and timer pairs in `/etc/systemd/system`. Run
@@ -20,6 +26,7 @@ The frequent timer runs every 15 minutes. The weekly report runs Mondays at
 the corresponding timer or service settings too. Writers use the same
 nonblocking lock. If schedules overlap at a write, the contending stage exits
 with an operational failure. A failed stage withholds the run's success ping.
+If a stage raises an exception, the diagnostic includes its class name.
 
 To enable the heartbeat, provision a checker outside the monitored host with
 an independent notification route. Set its timeout to the collection interval

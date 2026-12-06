@@ -9,6 +9,9 @@ A telemetry pipeline for a single-node Proxmox homelab: collect, store, test, fo
 - **alert**: rules that push to an ntfy topic, grouped so that one problem gives one message
 - **report**: a weekly Markdown summary
 
-Demo data is synthetic. The deployment config (hosts, tokens) lives outside the repository.
+Run `labwatch demo` for the offline, 28-day synthetic replay. It prints paths
+to the weekly report and recorded notifications. Pass `--output-dir DIR` to
+choose a new or empty directory.
 
-Status: planned. See `docs/`.
+The deployment config lives outside the repository. See `deploy/README.md`
+for setup and `docs/STATUS.md` for project status.

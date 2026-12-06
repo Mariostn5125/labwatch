@@ -1,6 +1,7 @@
 """Exercise live adapter contracts without a network or local telemetry tools."""
 
 import errno
+from dataclasses import replace
 from http.client import BadStatusLine
 from pathlib import Path
 import os
@@ -28,7 +29,9 @@ class HTTPTransportTest(unittest.TestCase):
             self.addCleanup(blocked.assert_not_called)
         self.connect = self.enterContext(patch("labwatch.collectors.production.HTTPSConnection"))
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        self.enterContext(patch("labwatch.collectors.production.ssl.create_default_context", return_value=self.context))
+        self.context_factory = self.enterContext(patch(
+            "labwatch.collectors.production.ssl.create_default_context", return_value=self.context,
+        ))
         self.connection = self.connect.return_value
         self.response = self.connection.getresponse.return_value.__enter__.return_value
         self.response.length = 0
@@ -41,6 +44,7 @@ class HTTPTransportTest(unittest.TestCase):
 
     def test_direct_https_uses_default_verification_and_keeps_initial_status(self) -> None:
         response = DirectHTTPTransport().request(self.request)
+        self.context_factory.assert_called_once_with()
         self.connect.assert_called_once_with("example.com:8006", timeout=2.5, context=self.context)
         self.assertTrue(self.context.check_hostname)
         self.assertEqual(self.context.verify_mode, ssl.CERT_REQUIRED)
@@ -51,6 +55,23 @@ class HTTPTransportTest(unittest.TestCase):
         self.connection.close.assert_called_once()
         self.assertEqual((response.status_code, response.body), (302, b"sample"))
         self.assertGreaterEqual(response.elapsed_ms, 0)
+
+    def test_custom_ca_is_passed_to_the_verifying_context_factory(self) -> None:
+        ca_file = ROOT / "tests/fixtures/sample-ca.pem"
+        response = DirectHTTPTransport().request(replace(self.request, ca_file=ca_file))
+        self.context_factory.assert_called_once_with(cafile=ca_file)
+        self.connect.assert_called_once_with("example.com:8006", timeout=2.5, context=self.context)
+        self.assertTrue(self.context.check_hostname)
+        self.assertEqual(self.context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(response.status_code, 302)
+
+    def test_unavailable_ca_fails_before_connecting(self) -> None:
+        self.context_factory.side_effect = FileNotFoundError("synthetic private path")
+        with self.assertRaises(IOFailure) as caught:
+            DirectHTTPTransport().request(replace(self.request, ca_file=ROOT / "sample-ca.pem"))
+        self.assertEqual(caught.exception.code, ErrorCode.TLS)
+        self.assertIsNone(caught.exception.__context__)
+        self.connect.assert_not_called()
 
     def test_oversized_and_truncated_bodies_fail_safely(self) -> None:
         for body, remaining, code in ((b"sample+", 0, ErrorCode.RESPONSE_TOO_LARGE),

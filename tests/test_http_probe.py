@@ -64,6 +64,7 @@ class HTTPCollectorTest(unittest.TestCase):
             self.assertIsNone(probe.body)
             self.assertEqual(probe.timeout_seconds, 7)
             self.assertEqual(probe.max_response_bytes, 16384)
+            self.assertEqual(probe.ca_file, service.ca_file)
             self.assertIs(probe.follow_redirects, False)
             if isinstance(reply, ErrorCode):
                 self.clock.instant += timedelta(milliseconds=12.5)
@@ -76,6 +77,11 @@ class HTTPCollectorTest(unittest.TestCase):
         self.assertEqual(transport.request.call_count, len(services))
         self.assertEqual(list(script), [])
         return result
+
+    def test_https_probe_passes_its_ca_file_to_the_transport(self) -> None:
+        service = replace(PRIMARY, ca_file=FIXTURES / "probe-ca.pem")
+        result = self.collect(HTTPResponse(200, b"", 1), services=(service,))
+        self.assertEqual(result.outcome, CollectionOutcome.SUCCESS)
 
     def test_healthy_probe_keeps_only_metadata_and_links_raw_evidence(self) -> None:
         self.assertIsInstance(HTTPCollector(), Collector)

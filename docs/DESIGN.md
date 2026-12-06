@@ -3,12 +3,12 @@
 ## Scope and execution
 
 Target Python 3.12. One CLI provides `collect`, `check`, `forecast`, `alert`,
-`report`, and `run`, plus a planned offline `demo` command. Systemd timers
+`report`, `run`, and the offline `demo` command. Systemd timers
 schedule individual invocations. Run the CLI with `python3 -m labwatch`.
 Packaging declares the installed `labwatch` command.
 
 `labwatch run` executes collect, check, forecast, and alert. A separate weekly
-timer runs report. Each command requires an explicit config path such as
+timer runs report. Live pipeline commands require an explicit config path such as
 `--config /etc/labwatch/config.toml`.
 Exit statuses are 0 for successful execution, 1 for operational or quality
 failure, and 2 for invalid usage/configuration. Finding and successfully delivering
@@ -17,7 +17,8 @@ and records failures before returning 1.
 
 The scheduled runner must attempt `alert` even when collection, quality checks or
 forecasting fail; a shell chain that stops at the first nonzero status would hide
-monitoring failures. Persist collection outcomes first, evaluate what remains
+monitoring failures. When a stage raises an exception, log its class name as
+part of the stage diagnostic. Persist collection outcomes first, evaluate what remains
 usable, then return an aggregate failure status. If telemetry storage cannot be
 read, use an explicit monitoring incident for that operational failure rather
 than report no incidents. A stopped process cannot notify for itself: the external
@@ -86,9 +87,9 @@ labwatch/
   schedule.py         frequent pipeline entry point and heartbeat handoff
   report.py           weekly Markdown rendering
   demo.py             deterministic recorded-response replay, fake delivery
+  demo_data/          packaged multi-week recordings, replay manifest and expectations
 tests/
   fixtures/           hand-written synthetic API bodies and command output
-    demo/             planned multi-week recordings, replay manifest and expectations
   test_*.py           offline unittest suites
 deploy/               systemd service/timer templates
 config.example.toml   validated synthetic schema; no working credentials
@@ -96,8 +97,8 @@ docs/                 design and current status
 ```
 
 The package entry points, configuration, collectors, storage, checks, forecasts,
-alerts, delivery, reporting and scheduled execution exist with their tests.
-Demo replay remains planned. Keep adapters separate from parsers and
+alerts, delivery, reporting, scheduled execution and demo replay have offline tests.
+Keep adapters separate from parsers and
 calculations so tests can inject time and transport.
 
 ## Configuration and collection
@@ -112,6 +113,12 @@ percentages outside 0–100, and malformed URLs. Require TLS verification for th
 Proxmox API, ntfy and heartbeat; service probes may explicitly use HTTP. Do not follow
 cross-origin redirects with authorization headers. Bound response sizes, command
 runtime, HTTP attempts, and connection timeouts.
+
+Proxmox and individual HTTPS probes accept an optional `ca_file` with a PEM
+trust bundle or self-signed server certificate. Resolve relative paths beside
+the config file. The transport uses that file to build the SSL context for the
+request, with certificate and hostname verification enabled. The system trust
+store is the default.
 
 Configuration is immutable. Unknown keys and parameters for the wrong alert kind
 are errors. Durations and failure counts must be positive integers, not booleans;
@@ -452,13 +459,12 @@ required missing dependency; stop and report it for coordinator installation.
 
 ### Synthetic demo dataset and offline replay
 
-Ship `tests/fixtures/demo/` as a versioned, entirely synthetic dataset at the demo
-milestone. Assemble the individual collector fixtures into 28 days of recorded
-JSON/CSV/text responses and a fixed UTC replay manifest: expected requests/command
-arguments, response or failure, collection and observation times, and expected
-normalized records. The manifest declares a demo cadence matched by its config;
-coverage checks must not mistake a deliberately small daily dataset for missing
-15-minute production samples. No download, real capture or live server is needed.
+`labwatch/demo_data/` ships a versioned, entirely synthetic dataset with 28
+days of recorded Proxmox JSON, zpool text, GPU CSV, and HTTP probe responses,
+plus a final collection at the UTC report boundary. The manifest records
+expected requests and command arguments, responses and failures, collection
+and observation times, and reference normalized values. The demo config
+sets a daily cadence to match the dataset.
 
 Include made-up nodes, running and stopped guests, a stopped monitoring container,
 two pools and configured services. These are made-up example quantities: one pool
@@ -472,25 +478,28 @@ to those totals; set the demo share threshold to 50% so its optional volume rule
 triggers. A separate failed job avoids replacing the volume scenario with a failure
 case. Companion edge fixtures cover unknown sizes/state and zero weekly bytes.
 
-The planned `labwatch demo` command replays that manifest through the real
+`labwatch demo` replays that manifest through the real
 collector interfaces, quality checks, Parquet/DuckDB pipeline, forecasting, rule
 evaluation and report rendering. Only clock, HTTP/subprocess I/O and delivery
 adapters are fake. Replay source omissions and failures explicitly, preserving
 coverage and run outcomes. Route all ntfy sends to an in-process recorder that
 returns synthetic success/failure responses; never use the configured topic.
-Force heartbeat delivery off, do not read deployment config or token files, and
-reject unexpected I/O. Use a new temporary directory for raw files, databases,
-alert state, `fake-ntfy.json` and `report.md`; print its location and retain the demo
-outputs for inspection. Tests clean their own temporary output directory.
+Heartbeat delivery is disabled. The demo generates its own config and supplies
+synthetic authorization in memory. The fixture adapters reject unexpected I/O.
+The command retains raw files, databases, alert state, `fake-ntfy.json` and
+`report.md` in a new temporary directory and prints the two output file paths.
+Use `--output-dir DIR` to select a new or empty directory. The command rejects
+the production default data path, populated output directories, and nested
+paths inside initialized telemetry directories.
 
 Acceptance is deterministic: the final report reproduces the made-up 720 GiB and 55%
 stopped for the reference weekly job, identifies the failed backup and stopped
 monitoring guest, and explains the pool forecast and stale source. Fake ntfy
 contains storage, backup failure, stopped-guest, backup-volume and grouped
 monitoring incidents; a repeated evaluation inside cooldown sends no duplicates.
-Two isolated replays produce the same normalized outputs except temporary paths.
-The dataset and demo command are planned deliverables, not part of this config-only
-change. Heartbeat absence is tested separately with a simulated outside clock.
+Two isolated replays produce the same report, recorded notifications and
+normalized telemetry. Heartbeat absence is tested separately with a simulated
+outside clock.
 
 `./check.sh` is the gate for every change: `python3 -m unittest discover` followed
 by a syntax check using `python3 -m compileall -q labwatch tests`. No downloads,
@@ -522,7 +531,7 @@ Each task includes tests and must pass `./check.sh` before handoff.
 | 17 | Optional external heartbeat delivery (done) | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
 | 18 | Weekly Markdown report (done) | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
 | 19 | Complete pipeline runner and scheduled deployment templates (done) | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
-| 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces the made-up 87% pool, 36-hour stale source, failed backup and 720 GiB/55% stopped share; cooldown and repeatability checks pass without network or secrets |
+| 20 | Ship multi-week demo dataset and offline replay command (done) | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces the made-up 87% pool, 36-hour stale source, failed backup and 720 GiB/55% stopped share; cooldown and repeatability checks pass without network or secrets |
 
 After task 20, the coordinator can separately validate deployment with locally
 provisioned dependencies and configuration. Worker acceptance remains entirely

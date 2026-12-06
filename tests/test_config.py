@@ -85,6 +85,20 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(config.heartbeat.enabled)
         self.assertIsNone(config.heartbeat.url)
 
+    def test_ca_files_default_to_system_trust_and_resolve_beside_config(self) -> None:
+        config = self.load_text(self.source)
+        self.assertIsNone(config.proxmox.ca_file)
+        self.assertIsNone(config.services[0].ca_file)
+        text = self.source.replace("[proxmox]", '[proxmox]\nca_file = "trust/proxmox.pem"')
+        text = text.replace("[[services]]", '[[services]]\nca_file = "trust/probe.pem"')
+        text = text.replace("http://192.0.2.10", "https://192.0.2.10")
+        with patch.object(Path, "stat", side_effect=AssertionError("unexpected CA file access")):
+            config = self.load_text(text)
+        self.assertEqual(config.proxmox.ca_file, self.config_path.parent / "trust/proxmox.pem")
+        self.assertEqual(config.services[0].ca_file, self.config_path.parent / "trust/probe.pem")
+        self.assert_rejected(text.replace("https://192.0.2.10", "http://192.0.2.10"), r"services\[0\].ca_file")
+        self.assert_rejected(text.replace('"trust/proxmox.pem"', "true"), "proxmox.ca_file")
+
     def test_heartbeat_optional_secret_is_lazy_and_relative(self) -> None:
         text = self.changed("[heartbeat]", '[heartbeat]\ntoken_file = "heartbeat-secret.txt"')
         # Loading an enabled endpoint still performs no secret or network I/O.

@@ -1,0 +1,95 @@
+# Generated into the demo output directory by labwatch demo.
+[runtime]
+data_dir = "."
+collection_interval_seconds = 86400
+http_timeout_seconds = 10
+max_attempts = 1
+
+[proxmox]
+base_url = "https://example.com:8006"
+# The demo supplies synthetic authorization in memory.
+token_file = "unused-demo-token"
+nodes = ["demo-node"]
+expected_running_guests = ["demo-node/qemu/101", "demo-node/lxc/201"]
+storage_pools = ["demo-node/storage/demo-vault"]
+backup_jobs = ["demo-weekly", "demo-recovery", "demo-paused"]
+
+[zfs]
+enabled = true
+pools = ["demo-reserve"]
+
+[gpu]
+enabled = true
+
+[[services]]
+id = "demo-status-feed"
+url = "https://example.com/status"
+expected_status = 200
+
+[[services]]
+id = "demo-index"
+url = "http://192.0.2.20/health"
+expected_status = 200
+
+[quality]
+max_age_seconds = 126000
+max_gap_seconds = 126000
+
+[forecast]
+window_days = 28
+minimum_days = 7
+minimum_samples = 7
+
+[ntfy]
+base_url = "https://example.com"
+topic = "demo-recorder"
+
+[heartbeat]
+enabled = false
+
+[[alerts]]
+id = "pool-pressure"
+kind = "pool_usage"
+entity = "demo-node/storage/demo-vault"
+threshold_percent = 85
+cooldown_seconds = 604800
+
+[[alerts]]
+id = "pool-exhaustion"
+kind = "pool_full_within"
+entity = "demo-node/storage/demo-vault"
+within_days = 14
+cooldown_seconds = 604800
+
+[[alerts]]
+id = "recovery-backup-failed"
+kind = "backup_failed"
+entity = "demo-recovery"
+cooldown_seconds = 604800
+
+[[alerts]]
+id = "monitoring-container-stopped"
+kind = "guest_stopped"
+entity = "demo-node/lxc/201"
+cooldown_seconds = 604800
+
+[[alerts]]
+id = "service-telemetry-stale"
+kind = "data_stale"
+entity = "source/http"
+max_age_seconds = 126000
+cooldown_seconds = 604800
+
+[[alerts]]
+id = "service-collection-failed"
+kind = "collection_failed"
+entity = "source/http"
+consecutive_failures = 2
+cooldown_seconds = 604800
+
+[[alerts]]
+id = "stopped-backup-volume"
+kind = "backup_stopped_share"
+entity = "demo-weekly"
+threshold_percent = 50
+cooldown_seconds = 604800

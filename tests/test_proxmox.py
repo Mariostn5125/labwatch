@@ -126,6 +126,13 @@ class ProxmoxTest(unittest.TestCase):
         self.assertTrue(all(envelope.parse_status == ParseStatus.PARSED for envelope in result.envelopes))
         self.assertEqual(result, self.collect(self.exchanges()))
 
+    def test_proxmox_passes_its_ca_file_to_each_request(self) -> None:
+        ca_file = FIXTURES / "proxmox-ca.pem"
+        self.config = replace(self.config, proxmox=replace(self.config.proxmox, ca_file=ca_file))
+        exchanges = tuple(replace(exchange, request=replace(exchange.request, ca_file=ca_file))
+                          for exchange in self.exchanges())
+        self.assertEqual(self.collect(exchanges).outcome, CollectionOutcome.SUCCESS)
+
     def test_token_is_read_lazily_once_per_run_and_header_has_full_value(self) -> None:
         transport = FixtureTransport(self.exchanges())
         requests: list[HTTPRequest] = []

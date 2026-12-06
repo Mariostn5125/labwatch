@@ -149,6 +149,10 @@ class CollectorContractTest(unittest.TestCase):
             self.http.request(self.request)
         with self.assertRaises(AssertionError):
             self.runner.run(self.command)
+        with self.assertRaisesRegex(AssertionError, "unexpected HTTP fixture"):
+            self.http.assert_exhausted()
+        with self.assertRaisesRegex(AssertionError, "unexpected command fixture"):
+            self.runner.assert_exhausted()
 
     def test_unexpected_http_fields_fail_immediately_without_echoing_secrets(self) -> None:
         changed = (

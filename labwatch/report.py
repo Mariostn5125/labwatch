@@ -12,7 +12,7 @@ import duckdb
 from labwatch import alerts, forecast, quality
 from labwatch.collectors.base import Clock
 from labwatch.config import Config
-from labwatch.models import require_utc
+from labwatch.models import Scalar, require_utc
 from labwatch.rebuild import _OBSERVATIONS, _rebuild_locked
 from labwatch.store import RawStore, _sync_directory, _temporary_path
 
@@ -35,6 +35,12 @@ def _time(value: datetime | None) -> str:
 
 def _number(value: float | None) -> str:
     return "Unknown" if value is None else f"{value:,.2f}"
+
+
+def _observed_value(name: str, value: Scalar) -> str:
+    if name == "age_seconds" and isinstance(value, (int, float)):
+        return f"{_number(value)} ({value / 3600:.2f} hours)"
+    return _number(value) if value is None or isinstance(value, float) else str(value)
 
 
 def _cell(value: object) -> str:
@@ -348,8 +354,7 @@ def _quality_and_incidents(
         "## Open incidents", "",
         *_table(("Family", "Entity", "Rule", "Kind", "Observed evidence", "Evidence times (UTC)"), (
             (incident.family, incident.entity, reason.rule_id, reason.kind,
-             ", ".join(f"{key}={_number(value) if value is None or isinstance(value, float) else value}"
-                       for key, value in reason.observed),
+             ", ".join(f"{key}={_observed_value(key, value)}" for key, value in reason.observed),
              ", ".join(map(_time, reason.evidence_times)))
             for incident in evaluation.incidents for reason in incident.reasons
         ), "No open incidents from configured rules."),

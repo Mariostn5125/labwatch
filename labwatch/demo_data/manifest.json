@@ -1,0 +1,489 @@
+{
+  "schema_version": 1,
+  "collection_interval_seconds": 86400,
+  "window_start": "2030-01-01T00:00:00+00:00",
+  "report_at": "2030-01-29T00:00:00+00:00",
+  "observation_times": "Instantaneous samples use collected_at as their effective observation time. Events carry UTC timestamps in the recorded API responses.",
+  "ntfy_statuses": [
+    503
+  ],
+  "expected": {
+    "pool_id": "demo-node/storage/demo-vault",
+    "pool_percent": 87,
+    "stale_source": "source/http",
+    "last_valid_at": "2030-01-27T12:00:00+00:00",
+    "stale_hours": 36,
+    "failed_job": "demo-recovery",
+    "failed_task_id": "UPID:demo-node:0000001C:00000001:70FFFDA0:vzdump::demo-reader@demo-realm:",
+    "stopped_guest": "demo-node/lxc/201",
+    "weekly_job": "demo-weekly",
+    "weekly_task_ids": [
+      "UPID:demo-node:00000006:00000001:70E2D270:vzdump::demo-reader@demo-realm:",
+      "UPID:demo-node:0000000D:00000001:70EC0CF0:vzdump::demo-reader@demo-realm:",
+      "UPID:demo-node:00000014:00000001:70F54770:vzdump::demo-reader@demo-realm:",
+      "UPID:demo-node:0000001B:00000001:70FE81F0:vzdump::demo-reader@demo-realm:"
+    ],
+    "weekly_archive_bytes": 773094113280,
+    "stopped_archive_bytes": 425201762304,
+    "stopped_percent": 55
+  },
+  "recordings": {
+    "node": {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/status","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":{\"cpu\":0.21,\"memory\":{\"used\":4294967296,\"total\":17179869184},\"uptime\":86400}}"}},
+    "qemu": {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/qemu","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"vmid\":101,\"name\":\"demo-paper-mill\",\"status\":\"running\",\"cpu\":0.08,\"mem\":1073741824,\"maxmem\":4294967296},{\"vmid\":102,\"name\":\"demo-copper-kite\",\"status\":\"stopped\"},{\"vmid\":103,\"name\":\"demo-amber-loom\",\"status\":\"stopped\"}]}"}},
+    "lxc-running": {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/lxc","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"vmid\":201,\"name\":\"demo-monitoring\",\"status\":\"running\",\"cpu\":0.02,\"mem\":268435456,\"maxmem\":1073741824}]}"}},
+    "lxc-stopped": {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/lxc","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"vmid\":201,\"name\":\"demo-monitoring\",\"status\":\"stopped\"}]}"}},
+    "jobs": {"request":{"method":"GET","url":"https://example.com:8006/api2/json/cluster/backup","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"id\":\"demo-weekly\",\"node\":\"demo-node\",\"enabled\":1,\"schedule\":\"sun 07:00\",\"vmid\":\"101,102,103\"},{\"id\":\"demo-recovery\",\"node\":\"demo-node\",\"enabled\":1,\"schedule\":\"mon 10:00\",\"vmid\":\"201\"},{\"id\":\"demo-paused\",\"node\":\"demo-node\",\"enabled\":0,\"schedule\":\"fri 03:00\",\"vmid\":\"103\"}]}"}},
+    "status-ok": {"request":{"method":"GET","url":"https://example.com/status","max_response_bytes":16384},"response":{"status_code":200,"elapsed_ms":12,"body":"ready"}},
+    "status-down": {"request":{"method":"GET","url":"https://example.com/status","max_response_bytes":16384},"response":{"status_code":503,"elapsed_ms":12,"body":"unavailable"}},
+    "status-no-sample": {"request":{"method":"GET","url":"https://example.com/status","max_response_bytes":16384},"error":"invalid_response"},
+    "index-ok": {"request":{"method":"GET","url":"http://192.0.2.20/health","max_response_bytes":16384},"response":{"status_code":200,"elapsed_ms":12,"body":"ready"}},
+    "index-no-sample": {"request":{"method":"GET","url":"http://192.0.2.20/health","max_response_bytes":16384},"error":"invalid_response"},
+    "zpool": {"argv":["zpool","list","-Hp","-o","name,size,alloc,free,health","demo-reserve"],"timeout_seconds":10,"response":{"returncode":0,"stdout":"demo-reserve\t858993459200\t274877906944\t584115552256\tONLINE\n","stderr":"","elapsed_ms":5}},
+    "gpu": {"argv":["nvidia-smi","--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw","--format=csv,noheader,nounits"],"timeout_seconds":10,"response":{"returncode":0,"stdout":"0, GPU-12345678-1000-2000-3000-000000000001, Demo Canvas, 23, 512, 8192, 44, 37.5\n","stderr":"","elapsed_ms":5}}
+  },
+  "steps": [
+    {
+      "collected_at": "2030-01-01T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1288490188800,\"avail\":858993459200}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1892851200&until=1893499200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1892851200&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-02T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1309965025280,\"avail\":837518622720}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1893498900&until=1893585600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1893498900&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-03T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1331439861760,\"avail\":816043786240}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1893585300&until=1893672000&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1893585300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-04T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1352914698240,\"avail\":794568949760}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1893671700&until=1893758400&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1893671700&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-05T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1374389534720,\"avail\":773094113280}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1893758100&until=1893844800&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1893758100&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-06T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1395864371200,\"avail\":751619276800}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1893844500&until=1893931200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:000000C7:00000001:70E2EEF3:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920499,\"endtime\":1893920500,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C6:00000001:70E2EEF2:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920498,\"endtime\":1893920499,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C5:00000001:70E2EEF1:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920497,\"endtime\":1893920498,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C4:00000001:70E2EEF0:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920496,\"endtime\":1893920497,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C3:00000001:70E2EEEF:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920495,\"endtime\":1893920496,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C2:00000001:70E2EEEE:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920494,\"endtime\":1893920495,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C1:00000001:70E2EEED:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920493,\"endtime\":1893920494,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000C0:00000001:70E2EEEC:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920492,\"endtime\":1893920493,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000BF:00000001:70E2EEEB:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920491,\"endtime\":1893920492,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000BE:00000001:70E2EEEA:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920490,\"endtime\":1893920491,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000BD:00000001:70E2EEE9:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920489,\"endtime\":1893920490,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000BC:00000001:70E2EEE8:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920488,\"endtime\":1893920489,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000BB:00000001:70E2EEE7:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920487,\"endtime\":1893920488,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000BA:00000001:70E2EEE6:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920486,\"endtime\":1893920487,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B9:00000001:70E2EEE5:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920485,\"endtime\":1893920486,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B8:00000001:70E2EEE4:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920484,\"endtime\":1893920485,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B7:00000001:70E2EEE3:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920483,\"endtime\":1893920484,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B6:00000001:70E2EEE2:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920482,\"endtime\":1893920483,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B5:00000001:70E2EEE1:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920481,\"endtime\":1893920482,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B4:00000001:70E2EEE0:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920480,\"endtime\":1893920481,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B3:00000001:70E2EEDF:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920479,\"endtime\":1893920480,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B2:00000001:70E2EEDE:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920478,\"endtime\":1893920479,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B1:00000001:70E2EEDD:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920477,\"endtime\":1893920478,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000B0:00000001:70E2EEDC:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920476,\"endtime\":1893920477,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000AF:00000001:70E2EEDB:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920475,\"endtime\":1893920476,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000AE:00000001:70E2EEDA:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920474,\"endtime\":1893920475,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000AD:00000001:70E2EED9:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920473,\"endtime\":1893920474,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000AC:00000001:70E2EED8:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920472,\"endtime\":1893920473,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000AB:00000001:70E2EED7:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920471,\"endtime\":1893920472,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000AA:00000001:70E2EED6:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920470,\"endtime\":1893920471,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A9:00000001:70E2EED5:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920469,\"endtime\":1893920470,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A8:00000001:70E2EED4:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920468,\"endtime\":1893920469,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A7:00000001:70E2EED3:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920467,\"endtime\":1893920468,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A6:00000001:70E2EED2:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920466,\"endtime\":1893920467,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A5:00000001:70E2EED1:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920465,\"endtime\":1893920466,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A4:00000001:70E2EED0:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920464,\"endtime\":1893920465,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A3:00000001:70E2EECF:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920463,\"endtime\":1893920464,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A2:00000001:70E2EECE:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920462,\"endtime\":1893920463,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A1:00000001:70E2EECD:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920461,\"endtime\":1893920462,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:000000A0:00000001:70E2EECC:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920460,\"endtime\":1893920461,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000009F:00000001:70E2EECB:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920459,\"endtime\":1893920460,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000009E:00000001:70E2EECA:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920458,\"endtime\":1893920459,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000009D:00000001:70E2EEC9:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920457,\"endtime\":1893920458,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000009C:00000001:70E2EEC8:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920456,\"endtime\":1893920457,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000009B:00000001:70E2EEC7:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920455,\"endtime\":1893920456,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000009A:00000001:70E2EEC6:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920454,\"endtime\":1893920455,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000099:00000001:70E2EEC5:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920453,\"endtime\":1893920454,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000098:00000001:70E2EEC4:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920452,\"endtime\":1893920453,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000097:00000001:70E2EEC3:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920451,\"endtime\":1893920452,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000096:00000001:70E2EEC2:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920450,\"endtime\":1893920451,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000095:00000001:70E2EEC1:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920449,\"endtime\":1893920450,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000094:00000001:70E2EEC0:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920448,\"endtime\":1893920449,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000093:00000001:70E2EEBF:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920447,\"endtime\":1893920448,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000092:00000001:70E2EEBE:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920446,\"endtime\":1893920447,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000091:00000001:70E2EEBD:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920445,\"endtime\":1893920446,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000090:00000001:70E2EEBC:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920444,\"endtime\":1893920445,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000008F:00000001:70E2EEBB:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920443,\"endtime\":1893920444,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000008E:00000001:70E2EEBA:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920442,\"endtime\":1893920443,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000008D:00000001:70E2EEB9:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920441,\"endtime\":1893920442,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000008C:00000001:70E2EEB8:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920440,\"endtime\":1893920441,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000008B:00000001:70E2EEB7:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920439,\"endtime\":1893920440,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000008A:00000001:70E2EEB6:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920438,\"endtime\":1893920439,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000089:00000001:70E2EEB5:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920437,\"endtime\":1893920438,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000088:00000001:70E2EEB4:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920436,\"endtime\":1893920437,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000087:00000001:70E2EEB3:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920435,\"endtime\":1893920436,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000086:00000001:70E2EEB2:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920434,\"endtime\":1893920435,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000085:00000001:70E2EEB1:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920433,\"endtime\":1893920434,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000084:00000001:70E2EEB0:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920432,\"endtime\":1893920433,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000083:00000001:70E2EEAF:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920431,\"endtime\":1893920432,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000082:00000001:70E2EEAE:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920430,\"endtime\":1893920431,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000081:00000001:70E2EEAD:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920429,\"endtime\":1893920430,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000080:00000001:70E2EEAC:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920428,\"endtime\":1893920429,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000007F:00000001:70E2EEAB:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920427,\"endtime\":1893920428,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000007E:00000001:70E2EEAA:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920426,\"endtime\":1893920427,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000007D:00000001:70E2EEA9:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920425,\"endtime\":1893920426,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000007C:00000001:70E2EEA8:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920424,\"endtime\":1893920425,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000007B:00000001:70E2EEA7:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920423,\"endtime\":1893920424,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000007A:00000001:70E2EEA6:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920422,\"endtime\":1893920423,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000079:00000001:70E2EEA5:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920421,\"endtime\":1893920422,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000078:00000001:70E2EEA4:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920420,\"endtime\":1893920421,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000077:00000001:70E2EEA3:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920419,\"endtime\":1893920420,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000076:00000001:70E2EEA2:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920418,\"endtime\":1893920419,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000075:00000001:70E2EEA1:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920417,\"endtime\":1893920418,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000074:00000001:70E2EEA0:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920416,\"endtime\":1893920417,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000073:00000001:70E2EE9F:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920415,\"endtime\":1893920416,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000072:00000001:70E2EE9E:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920414,\"endtime\":1893920415,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000071:00000001:70E2EE9D:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920413,\"endtime\":1893920414,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000070:00000001:70E2EE9C:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920412,\"endtime\":1893920413,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000006F:00000001:70E2EE9B:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920411,\"endtime\":1893920412,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000006E:00000001:70E2EE9A:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920410,\"endtime\":1893920411,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000006D:00000001:70E2EE99:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920409,\"endtime\":1893920410,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000006C:00000001:70E2EE98:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920408,\"endtime\":1893920409,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000006B:00000001:70E2EE97:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920407,\"endtime\":1893920408,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:0000006A:00000001:70E2EE96:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920406,\"endtime\":1893920407,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000069:00000001:70E2EE95:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920405,\"endtime\":1893920406,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000068:00000001:70E2EE94:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920404,\"endtime\":1893920405,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000067:00000001:70E2EE93:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920403,\"endtime\":1893920404,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000066:00000001:70E2EE92:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920402,\"endtime\":1893920403,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000065:00000001:70E2EE91:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1893920401,\"endtime\":1893920402,\"exitstatus\":\"OK\"},{\"upid\":\"UPID:demo-node:00000006:00000001:70E2D270:vzdump::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"vzdump\",\"starttime\":1893913200,\"endtime\":1893915000,\"exitstatus\":\"OK\",\"jobid\":\"demo-weekly\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=100&limit=100&since=1893844500&until=1893931200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000006:00000001:70E2D270:vzdump::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"vzdump\",\"starttime\":1893913200,\"endtime\":1893915000,\"exitstatus\":\"OK\",\"jobid\":\"demo-weekly\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1893844500&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage/demo-vault/content?content=backup","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-101-2030_01_06-07_00_00.vma.zst\",\"vmid\":101,\"format\":\"vma.zst\",\"size\":347892350976,\"ctime\":1893913200},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-102-2030_01_06-07_10_00.vma.zst\",\"vmid\":102,\"format\":\"vma.zst\",\"size\":231928233984,\"ctime\":1893913800},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-103-2030_01_06-07_20_00.vma.zst\",\"vmid\":103,\"format\":\"vma.zst\",\"size\":193273528320,\"ctime\":1893914400}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks/UPID%3Ademo-node%3A00000006%3A00000001%3A70E2D270%3Avzdump%3A%3Ademo-reader%40demo-realm%3A/log?start=0&limit=100","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"n\":1,\"t\":\"INFO: Starting Backup of VM 101 (qemu)\"},{\"n\":2,\"t\":\"INFO: Backup started at 2030-01-06T07:00:00+00:00\"},{\"n\":3,\"t\":\"INFO: status = running\"},{\"n\":4,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":5,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-101-2030_01_06-07_00_00.vma.zst'\"},{\"n\":6,\"t\":\"INFO: archive file size: 324 GiB\"},{\"n\":7,\"t\":\"INFO: Finished Backup of VM 101 (00:08:00)\"},{\"n\":8,\"t\":\"INFO: Backup finished at 2030-01-06T07:08:00+00:00\"},{\"n\":9,\"t\":\"INFO: Starting Backup of VM 102 (qemu)\"},{\"n\":10,\"t\":\"INFO: Backup started at 2030-01-06T07:10:00+00:00\"},{\"n\":11,\"t\":\"INFO: status = stopped\"},{\"n\":12,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":13,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-102-2030_01_06-07_10_00.vma.zst'\"},{\"n\":14,\"t\":\"INFO: archive file size: 216 GiB\"},{\"n\":15,\"t\":\"INFO: Finished Backup of VM 102 (00:08:00)\"},{\"n\":16,\"t\":\"INFO: Backup finished at 2030-01-06T07:18:00+00:00\"},{\"n\":17,\"t\":\"INFO: Starting Backup of VM 103 (qemu)\"},{\"n\":18,\"t\":\"INFO: Backup started at 2030-01-06T07:20:00+00:00\"},{\"n\":19,\"t\":\"INFO: status = stopped\"},{\"n\":20,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":21,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-103-2030_01_06-07_20_00.vma.zst'\"},{\"n\":22,\"t\":\"INFO: archive file size: 180 GiB\"},{\"n\":23,\"t\":\"INFO: Finished Backup of VM 103 (00:08:00)\"},{\"n\":24,\"t\":\"INFO: Backup finished at 2030-01-06T07:28:00+00:00\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-07T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1417339207680,\"avail\":730144440320}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1893930900&until=1894017600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1893930900&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"],
+      "stage_failures": ["alert failed"]
+    },
+    {
+      "collected_at": "2030-01-08T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1438814044160,\"avail\":708669603840}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894017300&until=1894104000&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894017300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-09T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1460288880640,\"avail\":687194767360}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894103700&until=1894190400&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894103700&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-10T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1481763717120,\"avail\":665719930880}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894190100&until=1894276800&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894190100&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-11T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1503238553600,\"avail\":644245094400}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894276500&until=1894363200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894276500&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-12T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1524713390080,\"avail\":622770257920}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894362900&until=1894449600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894362900&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-13T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1546188226560,\"avail\":601295421440}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894449300&until=1894536000&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:0000000D:00000001:70EC0CF0:vzdump::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"vzdump\",\"starttime\":1894518000,\"endtime\":1894519800,\"exitstatus\":\"OK\",\"jobid\":\"demo-weekly\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894449300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage/demo-vault/content?content=backup","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-101-2030_01_13-07_00_00.vma.zst\",\"vmid\":101,\"format\":\"vma.zst\",\"size\":347892350976,\"ctime\":1894518000},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-102-2030_01_13-07_10_00.vma.zst\",\"vmid\":102,\"format\":\"vma.zst\",\"size\":231928233984,\"ctime\":1894518600},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-103-2030_01_13-07_20_00.vma.zst\",\"vmid\":103,\"format\":\"vma.zst\",\"size\":193273528320,\"ctime\":1894519200}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks/UPID%3Ademo-node%3A0000000D%3A00000001%3A70EC0CF0%3Avzdump%3A%3Ademo-reader%40demo-realm%3A/log?start=0&limit=100","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"n\":1,\"t\":\"INFO: Starting Backup of VM 101 (qemu)\"},{\"n\":2,\"t\":\"INFO: Backup started at 2030-01-13T07:00:00+00:00\"},{\"n\":3,\"t\":\"INFO: status = running\"},{\"n\":4,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":5,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-101-2030_01_13-07_00_00.vma.zst'\"},{\"n\":6,\"t\":\"INFO: archive file size: 324 GiB\"},{\"n\":7,\"t\":\"INFO: Finished Backup of VM 101 (00:08:00)\"},{\"n\":8,\"t\":\"INFO: Backup finished at 2030-01-13T07:08:00+00:00\"},{\"n\":9,\"t\":\"INFO: Starting Backup of VM 102 (qemu)\"},{\"n\":10,\"t\":\"INFO: Backup started at 2030-01-13T07:10:00+00:00\"},{\"n\":11,\"t\":\"INFO: status = stopped\"},{\"n\":12,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":13,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-102-2030_01_13-07_10_00.vma.zst'\"},{\"n\":14,\"t\":\"INFO: archive file size: 216 GiB\"},{\"n\":15,\"t\":\"INFO: Finished Backup of VM 102 (00:08:00)\"},{\"n\":16,\"t\":\"INFO: Backup finished at 2030-01-13T07:18:00+00:00\"},{\"n\":17,\"t\":\"INFO: Starting Backup of VM 103 (qemu)\"},{\"n\":18,\"t\":\"INFO: Backup started at 2030-01-13T07:20:00+00:00\"},{\"n\":19,\"t\":\"INFO: status = stopped\"},{\"n\":20,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":21,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-103-2030_01_13-07_20_00.vma.zst'\"},{\"n\":22,\"t\":\"INFO: archive file size: 180 GiB\"},{\"n\":23,\"t\":\"INFO: Finished Backup of VM 103 (00:08:00)\"},{\"n\":24,\"t\":\"INFO: Backup finished at 2030-01-13T07:28:00+00:00\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-14T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1567663063040,\"avail\":579820584960}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894535700&until=1894622400&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894535700&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-15T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1589137899520,\"avail\":558345748480}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894622100&until=1894708800&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894622100&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-16T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1610612736000,\"avail\":536870912000}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894708500&until=1894795200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894708500&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-17T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1632087572480,\"avail\":515396075520}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894794900&until=1894881600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894794900&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-18T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1653562408960,\"avail\":493921239040}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894881300&until=1894968000&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894881300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-19T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1675037245440,\"avail\":472446402560}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1894967700&until=1895054400&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1894967700&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-20T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1696512081920,\"avail\":450971566080}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895054100&until=1895140800&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000014:00000001:70F54770:vzdump::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"vzdump\",\"starttime\":1895122800,\"endtime\":1895124600,\"exitstatus\":\"OK\",\"jobid\":\"demo-weekly\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895054100&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage/demo-vault/content?content=backup","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-101-2030_01_20-07_00_00.vma.zst\",\"vmid\":101,\"format\":\"vma.zst\",\"size\":347892350976,\"ctime\":1895122800},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-102-2030_01_20-07_10_00.vma.zst\",\"vmid\":102,\"format\":\"vma.zst\",\"size\":231928233984,\"ctime\":1895123400},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-103-2030_01_20-07_20_00.vma.zst\",\"vmid\":103,\"format\":\"vma.zst\",\"size\":193273528320,\"ctime\":1895124000}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks/UPID%3Ademo-node%3A00000014%3A00000001%3A70F54770%3Avzdump%3A%3Ademo-reader%40demo-realm%3A/log?start=0&limit=100","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"n\":1,\"t\":\"INFO: Starting Backup of VM 101 (qemu)\"},{\"n\":2,\"t\":\"INFO: Backup started at 2030-01-20T07:00:00+00:00\"},{\"n\":3,\"t\":\"INFO: status = running\"},{\"n\":4,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":5,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-101-2030_01_20-07_00_00.vma.zst'\"},{\"n\":6,\"t\":\"INFO: archive file size: 324 GiB\"},{\"n\":7,\"t\":\"INFO: Finished Backup of VM 101 (00:08:00)\"},{\"n\":8,\"t\":\"INFO: Backup finished at 2030-01-20T07:08:00+00:00\"},{\"n\":9,\"t\":\"INFO: Starting Backup of VM 102 (qemu)\"},{\"n\":10,\"t\":\"INFO: Backup started at 2030-01-20T07:10:00+00:00\"},{\"n\":11,\"t\":\"INFO: status = stopped\"},{\"n\":12,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":13,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-102-2030_01_20-07_10_00.vma.zst'\"},{\"n\":14,\"t\":\"INFO: archive file size: 216 GiB\"},{\"n\":15,\"t\":\"INFO: Finished Backup of VM 102 (00:08:00)\"},{\"n\":16,\"t\":\"INFO: Backup finished at 2030-01-20T07:18:00+00:00\"},{\"n\":17,\"t\":\"INFO: Starting Backup of VM 103 (qemu)\"},{\"n\":18,\"t\":\"INFO: Backup started at 2030-01-20T07:20:00+00:00\"},{\"n\":19,\"t\":\"INFO: status = stopped\"},{\"n\":20,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":21,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-103-2030_01_20-07_20_00.vma.zst'\"},{\"n\":22,\"t\":\"INFO: archive file size: 180 GiB\"},{\"n\":23,\"t\":\"INFO: Finished Backup of VM 103 (00:08:00)\"},{\"n\":24,\"t\":\"INFO: Backup finished at 2030-01-20T07:28:00+00:00\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-21T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1717986918400,\"avail\":429496729600}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895140500&until=1895227200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895140500&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-22T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1739461754880,\"avail\":408021893120}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895226900&until=1895313600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895226900&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-23T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-running",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1760936591360,\"avail\":386547056640}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895313300&until=1895400000&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895313300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-ok",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-24T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-stopped",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1782411427840,\"avail\":365072220160}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895399700&until=1895486400&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895399700&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-down",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-25T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-stopped",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1803886264320,\"avail\":343597383680}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895486100&until=1895572800&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895486100&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-down",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"]
+    },
+    {
+      "collected_at": "2030-01-26T12:00:00+00:00",
+      "skipped": "collection schedule disabled"
+    },
+    {
+      "collected_at": "2030-01-27T12:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-stopped",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1846835937280,\"avail\":300647710720}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895572500&until=1895745600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:0000001B:00000001:70FE81F0:vzdump::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"vzdump\",\"starttime\":1895727600,\"endtime\":1895729400,\"exitstatus\":\"OK\",\"jobid\":\"demo-weekly\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895572500&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage/demo-vault/content?content=backup","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-101-2030_01_27-07_00_00.vma.zst\",\"vmid\":101,\"format\":\"vma.zst\",\"size\":347892350976,\"ctime\":1895727600},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-102-2030_01_27-07_10_00.vma.zst\",\"vmid\":102,\"format\":\"vma.zst\",\"size\":231928233984,\"ctime\":1895728200},{\"content\":\"backup\",\"volid\":\"demo-vault:backup/vzdump-qemu-103-2030_01_27-07_20_00.vma.zst\",\"vmid\":103,\"format\":\"vma.zst\",\"size\":193273528320,\"ctime\":1895728800}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks/UPID%3Ademo-node%3A0000001B%3A00000001%3A70FE81F0%3Avzdump%3A%3Ademo-reader%40demo-realm%3A/log?start=0&limit=100","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"n\":1,\"t\":\"INFO: Starting Backup of VM 101 (qemu)\"},{\"n\":2,\"t\":\"INFO: Backup started at 2030-01-27T07:00:00+00:00\"},{\"n\":3,\"t\":\"INFO: status = running\"},{\"n\":4,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":5,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-101-2030_01_27-07_00_00.vma.zst'\"},{\"n\":6,\"t\":\"INFO: archive file size: 324 GiB\"},{\"n\":7,\"t\":\"INFO: Finished Backup of VM 101 (00:08:00)\"},{\"n\":8,\"t\":\"INFO: Backup finished at 2030-01-27T07:08:00+00:00\"},{\"n\":9,\"t\":\"INFO: Starting Backup of VM 102 (qemu)\"},{\"n\":10,\"t\":\"INFO: Backup started at 2030-01-27T07:10:00+00:00\"},{\"n\":11,\"t\":\"INFO: status = stopped\"},{\"n\":12,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":13,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-102-2030_01_27-07_10_00.vma.zst'\"},{\"n\":14,\"t\":\"INFO: archive file size: 216 GiB\"},{\"n\":15,\"t\":\"INFO: Finished Backup of VM 102 (00:08:00)\"},{\"n\":16,\"t\":\"INFO: Backup finished at 2030-01-27T07:18:00+00:00\"},{\"n\":17,\"t\":\"INFO: Starting Backup of VM 103 (qemu)\"},{\"n\":18,\"t\":\"INFO: Backup started at 2030-01-27T07:20:00+00:00\"},{\"n\":19,\"t\":\"INFO: status = stopped\"},{\"n\":20,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":21,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-qemu-103-2030_01_27-07_20_00.vma.zst'\"},{\"n\":22,\"t\":\"INFO: archive file size: 180 GiB\"},{\"n\":23,\"t\":\"INFO: Finished Backup of VM 103 (00:08:00)\"},{\"n\":24,\"t\":\"INFO: Backup finished at 2030-01-27T07:28:00+00:00\"}]}"}},
+        "status-down",
+        "index-ok"
+      ],
+      "commands": ["zpool","gpu"],
+      "stage_failures": ["check failed"]
+    },
+    {
+      "collected_at": "2030-01-28T12:00:00+00:00",
+      "skipped": "collection schedule disabled"
+    },
+    {
+      "collected_at": "2030-01-28T18:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-stopped",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1868310773760,\"avail\":279172874240}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895745300&until=1895853600&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:0000001C:00000001:70FFFDA0:vzdump::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"vzdump\",\"starttime\":1895824800,\"endtime\":1895825400,\"exitstatus\":\"synthetic archive write failure\",\"jobid\":\"demo-recovery\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895745300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage/demo-vault/content?content=backup","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks/UPID%3Ademo-node%3A0000001C%3A00000001%3A70FFFDA0%3Avzdump%3A%3Ademo-reader%40demo-realm%3A/log?start=0&limit=100","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"n\":1,\"t\":\"INFO: Starting Backup of CT 201 (lxc)\"},{\"n\":2,\"t\":\"INFO: Backup started at 2030-01-28T10:00:00+00:00\"},{\"n\":3,\"t\":\"INFO: status = stopped\"},{\"n\":4,\"t\":\"INFO: backup mode: snapshot\"},{\"n\":5,\"t\":\"INFO: creating vzdump archive '/demo-vault/dump/vzdump-lxc-201-2030_01_28-10_00_00.tar.zst'\"},{\"n\":6,\"t\":\"ERROR: Backup of CT 201 failed - synthetic archive write failure\"},{\"n\":7,\"t\":\"INFO: Backup finished at 2030-01-28T10:08:00+00:00\"}]}"}},
+        "status-no-sample",
+        "index-no-sample"
+      ],
+      "commands": ["zpool","gpu"],
+      "stage_failures": ["collect failed","check failed"]
+    },
+    {
+      "collected_at": "2030-01-29T00:00:00+00:00",
+      "http": [
+        "node",
+        "qemu",
+        "lxc-stopped",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/storage","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"storage\":\"demo-vault\",\"type\":\"dir\",\"active\":1,\"enabled\":1,\"total\":2147483648000,\"used\":1868310773760,\"avail\":279172874240}]}"}},
+        "jobs",
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=100&since=1895853300&until=1895875200&source=all","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[]}"}},
+        {"request":{"method":"GET","url":"https://example.com:8006/api2/json/nodes/demo-node/tasks?start=0&limit=1&until=1895853300&source=archive","headers":{"accept":"application/json"}},"sensitive_headers":["authorization"],"response":{"status_code":200,"elapsed_ms":8,"body":"{\"data\":[{\"upid\":\"UPID:demo-node:00000001:00000001:70D1D920:qmstart::demo-reader@demo-realm:\",\"node\":\"demo-node\",\"type\":\"qmstart\",\"starttime\":1892800800,\"endtime\":1892804400,\"exitstatus\":\"OK\"}]}"}},
+        "status-no-sample",
+        "index-no-sample"
+      ],
+      "commands": ["zpool","gpu"],
+      "stage_failures": ["collect failed","check failed"]
+    }
+  ]
+}

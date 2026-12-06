@@ -22,7 +22,7 @@ class SystemClock:
 
 
 class DirectHTTPTransport:
-    """Use the system HTTPS trust store and return the first response directly."""
+    """Verify HTTPS using the request's trust file or the system trust store."""
 
     def request(self, request: HTTPRequest) -> HTTPResponse:
         started = monotonic()
@@ -31,9 +31,15 @@ class DirectHTTPTransport:
             if not url.hostname or url.username is not None or url.fragment:
                 raise IOFailure(ErrorCode.INVALID_RESPONSE)
             if url.scheme == "https":
+                try:
+                    context = (ssl.create_default_context(cafile=request.ca_file) if request.ca_file is not None
+                               else ssl.create_default_context())
+                except OSError:
+                    raise IOFailure(ErrorCode.TLS) from None
                 connection = HTTPSConnection(url.netloc, timeout=request.timeout_seconds,
-                                             context=ssl.create_default_context())
-            elif url.scheme == "http" and not any(sensitive_name(name) for name, _ in request.headers):
+                                             context=context)
+            elif (url.scheme == "http" and request.ca_file is None
+                  and not any(sensitive_name(name) for name, _ in request.headers)):
                 connection = HTTPConnection(url.netloc, timeout=request.timeout_seconds)
             else:
                 raise IOFailure(ErrorCode.INVALID_RESPONSE)

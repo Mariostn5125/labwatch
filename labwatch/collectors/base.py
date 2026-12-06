@@ -4,9 +4,11 @@ Fixture manifests contain inline UTF-8 response/output text, exact public reques
 fields, and only the *names* of required sensitive headers. Those header values
 are intentionally opaque: fixtures never store credentials. Exchanges are ordered;
 extra, reordered or mismatched I/O raises AssertionError without echoing inputs.
+Exhaustion checks also report mismatches caught by the collector or pipeline.
 There is no network or operating-system subprocess fallback.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -46,6 +48,7 @@ class HTTPRequest:
     body: bytes | None = field(default=None, repr=False)
     timeout_seconds: float = 10.0
     max_response_bytes: int = 1_048_576
+    ca_file: Path | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _positive(self.timeout_seconds)
@@ -217,15 +220,22 @@ class FixtureTransport:
     def __init__(self, exchanges: tuple[HTTPExchange, ...]) -> None:
         self._exchanges = tuple(exchanges)
         self._position = 0
+        self._unexpected = False
 
     @classmethod
     def from_manifest(cls, path: Path) -> Self:
+        return cls.from_entries(_manifest(path)["http"])
+
+    @classmethod
+    def from_entries(cls, entries: Iterable[dict[str, Any]]) -> Self:
         exchanges: list[HTTPExchange] = []
-        for item in _manifest(path)["http"]:
+        for item in entries:
             request = dict(item["request"])
             request["headers"] = tuple(request.get("headers", {}).items())
             if request.get("body") is not None:
                 request["body"] = request["body"].encode("utf-8")
+            if request.get("ca_file") is not None:
+                request["ca_file"] = Path(request["ca_file"])
             response = item.get("response")
             exchanges.append(HTTPExchange(
                 request=HTTPRequest(**request),
@@ -240,16 +250,18 @@ class FixtureTransport:
 
     def request(self, request: HTTPRequest) -> HTTPResponse:
         if self._position >= len(self._exchanges):
+            self._unexpected = True
             raise AssertionError("unexpected HTTP request after fixture exhaustion")
         exchange = self._exchanges[self._position]
         public_headers = tuple((name, value) for name, value in request.headers if not sensitive_name(name))
         sensitive_headers = tuple(name for name, _ in request.headers if sensitive_name(name))
         expected = exchange.request
         if (request.method, request.url, public_headers, request.body, request.timeout_seconds,
-            request.max_response_bytes, sensitive_headers) != (
+            request.max_response_bytes, request.ca_file, sensitive_headers) != (
             expected.method, expected.url, expected.headers, expected.body, expected.timeout_seconds,
-            expected.max_response_bytes, exchange.sensitive_headers,
+            expected.max_response_bytes, expected.ca_file, exchange.sensitive_headers,
         ):
+            self._unexpected = True
             raise AssertionError(f"unexpected HTTP request at fixture index {self._position}")
         self._position += 1
         if exchange.error is not None:
@@ -260,6 +272,8 @@ class FixtureTransport:
         return exchange.response
 
     def assert_exhausted(self) -> None:
+        if self._unexpected:
+            raise AssertionError("unexpected HTTP fixture exchanges")
         if self._position != len(self._exchanges):
             raise AssertionError("unused HTTP fixture exchanges")
 
@@ -268,11 +282,16 @@ class FixtureRunner:
     def __init__(self, exchanges: tuple[CommandExchange, ...]) -> None:
         self._exchanges = tuple(exchanges)
         self._position = 0
+        self._unexpected = False
 
     @classmethod
     def from_manifest(cls, path: Path) -> Self:
+        return cls.from_entries(_manifest(path)["commands"])
+
+    @classmethod
+    def from_entries(cls, entries: Iterable[dict[str, Any]]) -> Self:
         exchanges: list[CommandExchange] = []
-        for item in _manifest(path)["commands"]:
+        for item in entries:
             response = item.get("response")
             exchanges.append(CommandExchange(
                 command=Command(item["argv"], item["timeout_seconds"]),
@@ -286,9 +305,11 @@ class FixtureRunner:
 
     def run(self, command: Command) -> CommandResult:
         if self._position >= len(self._exchanges):
+            self._unexpected = True
             raise AssertionError("unexpected command after fixture exhaustion")
         exchange = self._exchanges[self._position]
         if command != exchange.command:
+            self._unexpected = True
             raise AssertionError(f"unexpected command at fixture index {self._position}")
         self._position += 1
         if exchange.error is not None:
@@ -297,5 +318,7 @@ class FixtureRunner:
         return exchange.response
 
     def assert_exhausted(self) -> None:
+        if self._unexpected:
+            raise AssertionError("unexpected command fixture exchanges")
         if self._position != len(self._exchanges):
             raise AssertionError("unused command fixture exchanges")

@@ -256,6 +256,7 @@ def _fetch(
     request = HTTPRequest(
         "GET", url, headers=(("Accept", "application/json"), ("Authorization", authorization)),
         timeout_seconds=context.config.runtime.http_timeout_seconds,
+        ca_file=context.config.proxmox.ca_file,
     )
     payload: str | None = None
     code: ErrorCode | None = None

@@ -28,6 +28,7 @@ class CLISmokeTest(unittest.TestCase):
         )
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         self.assertIn("usage: labwatch", help_result.stdout)
+        self.assertIn("demo", help_result.stdout)
         for command in commands:
             with self.subTest(command=command):
                 self.assertIn(command, help_result.stdout)

@@ -9,6 +9,8 @@ max_attempts = 3
 
 [proxmox]
 base_url = "https://example.com:8006"
+# Optional PEM trust file for a private CA or self-signed certificate.
+# ca_file = "trust/example-proxmox-ca.pem"
 # External file containing the complete read-only API authorization value.
 token_file = "/etc/labwatch/proxmox-token"
 nodes = ["sample-node"]
@@ -29,6 +31,8 @@ enabled = true
 id = "sample-service"
 url = "http://192.0.2.10/health"
 expected_status = 200
+# For an HTTPS probe with a private CA, optionally set its PEM trust file.
+# ca_file = "trust/example-service-ca.pem"
 
 [quality]
 max_age_seconds = 1800

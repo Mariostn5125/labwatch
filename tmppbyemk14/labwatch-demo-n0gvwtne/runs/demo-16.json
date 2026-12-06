@@ -1,0 +1,27 @@
+{
+  "run_id": "demo-16",
+  "started_at": "2030-01-16T12:00:00+00:00",
+  "completed_at": "2030-01-16T12:00:00+00:00",
+  "expected_collectors": [
+    "proxmox",
+    "zfs",
+    "gpu",
+    "http"
+  ],
+  "completed_parts": [
+    "raw/source=gpu/date=2030-01-16/demo-16-0.parquet",
+    "raw/source=http/date=2030-01-16/demo-16-0.parquet",
+    "raw/source=pipeline/date=2030-01-16/demo-16-finish.parquet",
+    "raw/source=pipeline/date=2030-01-16/demo-16-start.parquet",
+    "raw/source=proxmox/date=2030-01-16/demo-16-0.parquet",
+    "raw/source=zfs/date=2030-01-16/demo-16-0.parquet"
+  ],
+  "pending_parts": [],
+  "collector_outcomes": {
+    "proxmox": "success",
+    "zfs": "success",
+    "gpu": "success",
+    "http": "success"
+  },
+  "outcome": "success"
+}

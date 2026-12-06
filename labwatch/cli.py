@@ -33,7 +33,26 @@ def main(
         )
         if command == "report":
             subparser.add_argument("--output", type=Path, help="Write Markdown to this path instead of stdout")
+    demo_parser = subparsers.add_parser("demo", help="Replay the packaged synthetic dataset offline")
+    demo_parser.add_argument("--output-dir", type=Path, help="Write replay output to a new or empty directory")
     args = parser.parse_args(argv)
+    if args.command == "demo":
+        if args.config is not None:
+            parser.error("demo uses its own configuration")
+        import duckdb
+
+        from labwatch.demo import DemoOutputError, run
+
+        try:
+            directory = run(args.output_dir)
+        except DemoOutputError as error:
+            parser.error(str(error))
+        except (duckdb.Error, AssertionError, OSError, ValueError, KeyError) as error:
+            print(f"labwatch: demo replay failed ({type(error).__name__})", file=sys.stderr)
+            return 1
+        print(f"Report: {directory / 'report.md'}")
+        print(f"Recorded notifications: {directory / 'fake-ntfy.json'}")
+        return 0
     if args.config is None:
         parser.error(f"{args.command} requires --config")
     if args.config is not None:
