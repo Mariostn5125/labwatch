@@ -67,10 +67,12 @@ def _safe_payload(payload: str | None, secrets: tuple[str, ...]) -> str | None:
     sensitive_text = re.compile(
         r"(?i)(authorization|cookie|credentials|token|password|secret|api[-_]?key)\s*[\"']?\s*[:=]"
     )
-    known = sorted(set(secrets) - {""}, key=len, reverse=True)
+    known = {value for value in secrets if value}
+    escaped = {json.dumps(value)[1:-1] for value in known}
+    variants = sorted(known | escaped, key=len, reverse=True)
 
     def redact(value: str) -> str:
-        for secret in known:
+        for secret in variants:
             value = value.replace(secret, "[redacted]")
         return value
 
@@ -88,16 +90,43 @@ def _safe_payload(payload: str | None, secrets: tuple[str, ...]) -> str | None:
             return result
         if isinstance(value, list):
             return [clean(item) for item in value]
-        if isinstance(value, str):
+        if isinstance(value, str) and not isinstance(value, JSONNumber):
             safe = "[sensitive payload withheld]" if sensitive_text.search(value) else redact(value)
             changed = changed or safe != value
             return safe
         return value
 
+    class JSONNumber(str):
+        """Keep number spellings when a credential forces serialization."""
+
+    def encode(value: object) -> str:
+        if isinstance(value, JSONNumber):
+            return str(value)
+        if isinstance(value, dict):
+            return "{" + ", ".join(f"{json.dumps(key)}: {encode(value[key])}" for key in sorted(value)) + "}"
+        if isinstance(value, list):
+            return "[" + ", ".join(map(encode, value)) + "]"
+        return json.dumps(value)
+
+    duplicate = False
+
+    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal duplicate
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            duplicate = True
+            for key, value in pairs:
+                clean({key: value})
+        return result
+
     try:
-        cleaned = clean(json.loads(payload))
+        cleaned = clean(json.loads(payload, object_pairs_hook=object_pairs, parse_float=JSONNumber,
+                                   parse_int=JSONNumber, parse_constant=JSONNumber))
+        if duplicate and changed:
+            # Reserializing a duplicate would silently select a different reading.
+            return "[ambiguous payload withheld]"
         if changed:
-            payload = json.dumps(cleaned, sort_keys=True)
+            payload = encode(cleaned)
     except (ValueError, RecursionError):
         # Fail closed for header-like secrets even when the response cannot parse.
         if sensitive_text.search(payload):

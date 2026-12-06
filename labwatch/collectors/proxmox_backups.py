@@ -29,7 +29,7 @@ from urllib.parse import quote
 from labwatch.collectors.base import CollectionContext
 from labwatch.collectors.proxmox import (
     COLLECTOR, SOURCE_ID, ParseError, _HistoryBatch, _fetch, _integer,
-    _inventory, _object, _observation, _required, _text,
+    _inventory, _object, _observation, _positive_id, _required, _text,
 )
 from labwatch.models import CollectionError, ErrorCode, Observation, ParseStatus, RawEnvelope
 
@@ -99,7 +99,7 @@ def _timestamp(value: object) -> datetime | None:
 
 def _log_timestamp(value: object) -> tuple[datetime | None, datetime | None]:
     """Keep UTC instants separate from local wall times awaiting task evidence."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", value) is None:
         return None, None
     try:
         result = datetime.fromisoformat(value)
@@ -192,7 +192,7 @@ def parse_backup_metadata(payload: bytes | str, node: str, envelope: RawEnvelope
 
 
 def _size(text: str) -> tuple[int | None, str | None, str | None]:
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(B|bytes|KB|MB|GB|TB|KiB|MiB|GiB|TiB)", text)
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)[ \t]*(B|bytes|KB|MB|GB|TB|KiB|MiB|GiB|TiB)", text)
     if match is None:
         return None, "unsupported_size_unit", None
     unit = match[2]
@@ -202,9 +202,19 @@ def _size(text: str) -> tuple[int | None, str | None, str | None]:
                                     "GiB": 1024**3, "TiB": 1024**4}[unit]
         if value.denominator != 1:
             return None, "non_integer_bytes", unit
+        if value >= 2**64:
+            return None, "invalid_size", unit
         return int(value), None, unit
     except (ValueError, OverflowError):
         return None, "invalid_size", unit
+
+
+def _with_end_time(guest: GuestBackup, at: datetime | None, local: datetime | None) -> GuestBackup:
+    earlier = guest.ended_at, guest.local_ended_at
+    if guest.end_time_reason == "conflicting_backup_ends" or (any(earlier) and earlier != (at, local)):
+        return replace(guest, ended_at=None, local_ended_at=None, end_time_reason="conflicting_backup_ends")
+    return replace(guest, ended_at=at, local_ended_at=local,
+                   end_time_reason=None if at is not None else "unknown_backup_end")
 
 
 def parse_guest_backups(lines: tuple[LogLine, ...]) -> tuple[GuestBackup, ...]:
@@ -218,22 +228,20 @@ def parse_guest_backups(lines: tuple[LogLine, ...]) -> tuple[GuestBackup, ...]:
     preflight = False
     for line in lines:
         text = re.sub(r"^(?:INFO|ERROR|WARN):\s*", "", line.text)
-        start = re.fullmatch(r"Starting Backup of (?:VM|CT) (\d+) \((qemu|lxc)\)", text)
+        start = re.fullmatch(r"Starting Backup of (VM|CT) ([0-9]+) \((qemu|lxc)\)", text)
         if start:
             if current is not None:
                 records.append(current)
-            try:
-                guest_id = _integer(int(start[1]), positive=True)
-            except ValueError:
-                raise ParseError("invalid backup guest ID") from None
-            current = GuestBackup(guest_id, start[2], line.envelope)
+            guest_id = _positive_id(start[2])
+            # Proxmox commonly labels both QEMU and LXC guests as VM.
+            current = GuestBackup(guest_id, start[3], line.envelope,
+                                  ambiguous=start[1] == "CT" and start[3] != "lxc")
             preflight = True
             continue
         if current is None:
             if records and text.startswith("Backup finished at "):
                 at, local = _log_timestamp(text.removeprefix("Backup finished at "))
-                records[-1] = replace(records[-1], ended_at=at, local_ended_at=local,
-                                      end_time_reason=None if at is not None else "unknown_backup_end")
+                records[-1] = _with_end_time(records[-1], at, local)
             continue
         if text.startswith("Backup started at "):
             at, local = _log_timestamp(text.removeprefix("Backup started at "))
@@ -266,9 +274,8 @@ def parse_guest_backups(lines: tuple[LogLine, ...]) -> tuple[GuestBackup, ...]:
                                   ambiguous=current.ambiguous or current.archive not in (None, archive))
         elif text.startswith("archive file size: "):
             size, reason, unit = _size(text.removeprefix("archive file size: "))
-            if current.size is not None and current.size != size:
-                reason, size = "conflicting_sizes", None
-            if current.size_reason == "conflicting_sizes":
+            prior_size = current.size_reason not in ("unavailable", "transfer_only")
+            if current.size_reason == "conflicting_sizes" or prior_size and current.size != size:
                 reason, size = "conflicting_sizes", None
             current = replace(current, size=size, size_reason=reason, size_unit=unit,
                               size_record_id=line.envelope.record_id if size is not None else None)
@@ -276,14 +283,18 @@ def parse_guest_backups(lines: tuple[LogLine, ...]) -> tuple[GuestBackup, ...]:
             current = replace(current, size_reason="transfer_only")
         elif text.startswith("Backup finished at "):
             at, local = _log_timestamp(text.removeprefix("Backup finished at "))
-            current = replace(current, ended_at=at, local_ended_at=local,
-                              end_time_reason=None if at is not None else "unknown_backup_end")
-        elif re.match(r"(?:Finished Backup of|Backup of) (?:VM|CT) \d+", text):
-            finish = re.match(r"(Finished Backup of|Backup of) (?:VM|CT) (\d+)", text)
-            assert finish is not None
-            if finish[2] != str(current.guest_id):
+            current = _with_end_time(current, at, local)
+        elif finish := re.match(r"(Finished Backup of|Backup of) (VM|CT) ([0-9]+)(?= |$)", text):
+            if (_positive_id(finish[3]) != current.guest_id
+                    or finish[2] == "CT" and current.guest_kind != "lxc"):
                 current = replace(current, ambiguous=True)
-            result = "success" if finish[1] == "Finished Backup of" else "failure" if "failed" in text else "unknown"
+            suffix = text[finish.end():]
+            if finish[1] == "Finished Backup of" and re.fullmatch(r"(?: \([0-9]+:[0-5][0-9]:[0-5][0-9]\))?", suffix):
+                result = "success"
+            elif finish[1] == "Backup of" and (suffix == " failed" or suffix.startswith(" failed ")):
+                result = "failure"
+            else:
+                result = "unknown"
             records.append(replace(current, result=result))
             current = None  # Any following parent totals have no guest attribution.
     if current is not None:
@@ -350,7 +361,15 @@ def enrich_artifacts(
     """Pure attribution. Unknown/partial evidence never becomes successful volume."""
     parent = dict(task.values)
     records = []
+    task_start = _timestamp(parent["started_at"])
+    task_end = min(_timestamp(parent["ended_at"]) or task.collected_at, task.collected_at)
     for guest in _anchor_log_times(task, guests):
+        start, end = guest.started_at, guest.ended_at
+        if start is not None and (start > task_end or task_start is not None and start < task_start):
+            guest = replace(guest, started_at=None, start_time_reason="invalid_backup_start")
+        if end is not None and (end > task_end or task_start is not None and end < task_start
+                                or start is not None and end < start):
+            guest = replace(guest, ended_at=None, end_time_reason="invalid_backup_end")
         if not logs_complete:
             guest = replace(guest, state=None, state_record_id=None, state_reason="incomplete_log")
         size, basis, reason, unit = guest.size, "archive" if guest.size is not None else "unknown", guest.size_reason, guest.size_unit

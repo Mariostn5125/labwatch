@@ -413,6 +413,24 @@
 - Verified milestone 20 with `./check.sh`. All 263 tests and syntax compilation
   passed. The built wheel contains the demo config and manifest.
 
+- Completed offline adversarial testing across collectors, redaction, storage
+  failures, alerts, forecasts, CLI validation, and demo isolation. Findings and
+  regression tests are listed in [ADVERSARIAL.md](ADVERSARIAL.md).
+- Monitoring expectations now survive a deleted analytics database. Corrupt
+  analytics raises a dataset incident, and a report identifies corrupt delivery
+  history. Delivery uses a persisted clock watermark and bounds grouped
+  messages. Interrupted sends retain their delivery ID.
+- cProfile measured 71.25 s before and 11.67 s after for a single demo.
+  Analytics rebuilds fell from 113 to 29. Each step shares one snapshot,
+  and staging batches rows. The original Markdown report, fake notification
+  JSON, run manifests, decoded Parquet, and rows in all original DuckDB tables
+  matched.
+- Unprofiled demo runs took 65.71–65.97 s before and 10.82–10.91 s after.
+  The demo test module took 131.77 s before and 22.03 s after, including both
+  replays used to check repeatability.
+- The full `./check.sh` gate printed `OK` after 66.25 s wall time.
+  All 282 tests and syntax compilation passed without new dependencies.
+
 ## Next
 
 - The coordinator can install the package and provision the deployment and

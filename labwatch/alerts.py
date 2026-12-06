@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from fractions import Fraction
+from pathlib import Path
 from typing import Literal, NamedTuple
 
 import duckdb
@@ -94,8 +95,12 @@ def _run_locked(config: Config, store: RawStore, as_of: datetime) -> AlertEvalua
     """Refresh and evaluate while the caller owns the data-directory lock."""
     require_utc(as_of)
     path = _rebuild_locked(store, *report_week(as_of), config=config, as_of=as_of)
+    return _evaluate_snapshot(path, config, as_of)
+
+
+def _evaluate_snapshot(path: Path, config: Config, as_of: datetime) -> AlertEvaluation:
     with duckdb.connect(str(path), read_only=True, config={
-        "autoinstall_known_extensions": "false", "TimeZone": "UTC",
+        "autoinstall_known_extensions": "false", "TimeZone": "UTC", "threads": "1",
     }) as db:
         return evaluate(db, config, as_of=as_of)
 

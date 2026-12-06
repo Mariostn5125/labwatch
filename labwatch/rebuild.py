@@ -1,12 +1,13 @@
 """Rebuild DuckDB telemetry and weekly volume from immutable raw evidence."""
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 import warnings
@@ -17,7 +18,7 @@ from labwatch import quality
 from labwatch.collectors import gpu, proxmox, zfs
 from labwatch.config import Config
 from labwatch.models import ErrorCode, Observation, ParseStatus, RawEnvelope, require_utc
-from labwatch.store import METADATA_SCHEMA_VERSION, RawStore
+from labwatch.store import METADATA_SCHEMA_VERSION, RawStore, _sync_directory, _temporary_path
 
 
 @dataclass(frozen=True)
@@ -208,8 +209,9 @@ def _stage(
             if len(values) == len(fields) and not issues:
                 valid.append(tuple(values.values()))
         if valid:
-            placeholders = ", ".join("?" for _ in fields)
-            connection.executemany(f"INSERT INTO stage_{table} VALUES ({placeholders})", valid)
+            columns_sql = ", ".join(f"unnest(?::{dtype.removesuffix('?')}[])" for _, dtype in fields)
+            connection.execute(f"INSERT INTO stage_{table} SELECT {columns_sql}",
+                               list(zip(*valid, strict=True)))
     if diagnostics:
         connection.executemany("INSERT INTO quality_results VALUES (?, ?, ?, ?, ?, ?)", diagnostics)
 
@@ -228,12 +230,12 @@ def _diagnostic(
     )
 
 
-def _records(store: RawStore) -> Iterator[RawEnvelope]:
-    files = [str(path) for path in store.raw_files()]
+def _records(paths: Iterable[Path]) -> Iterator[RawEnvelope]:
+    files = list(map(str, paths))
     if not files:
         return
     unknown = set()
-    with duckdb.connect(config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as reader:
+    with duckdb.connect(config={"autoinstall_known_extensions": "false", "TimeZone": "UTC", "threads": "1"}) as reader:
         reader.execute("""
             SELECT DISTINCT record_id, schema_version, run_id, source_id, collector, entity_id,
                             collected_at, observed_at, payload, parse_status, error_code
@@ -528,15 +530,47 @@ def _weekly(
     """, [window_start, window_end])
 
 
+MONITORING_EXPECTATIONS_FILE = "monitoring-expectations.json"
+
+
 def _remember_monitoring_expectations(
     connection: duckdb.DuckDBPyConnection, config: Config, as_of: datetime,
+    journal: Path, *, analytics_existed: bool,
 ) -> None:
+    try:
+        contents = journal.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        persisted = None
+    else:
+        persisted = json.loads(contents)
+        if not isinstance(persisted, list) or not persisted or not all(
+            isinstance(row, list) and len(row) == 3 and all(isinstance(value, str) for value in row)
+            for row in persisted
+        ):
+            raise ValueError("invalid monitoring expectations journal")
+        for _, _, timestamp in persisted:
+            require_utc(datetime.fromisoformat(timestamp))
+        (has_expectations,) = connection.execute("""
+            SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'monitoring_expectations')
+        """).fetchone()
+        if not has_expectations:
+            rule = "monitoring_expectations_missing" if analytics_existed else "analytics_database_missing"
+            connection.execute("INSERT INTO quality_results VALUES (NULL, 'dataset', ?, 'error', ?, ?)",
+                               [rule, as_of, "restored monitoring expectations from journal"])
+
     connection.execute("""
         CREATE TABLE IF NOT EXISTS monitoring_expectations (
             source_id VARCHAR, entity_id VARCHAR, first_expected_at TIMESTAMPTZ NOT NULL,
             PRIMARY KEY (source_id, entity_id)
         )
     """)
+    if persisted:
+        connection.execute("""
+            INSERT INTO monitoring_expectations
+            SELECT unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::TIMESTAMPTZ[])
+            ON CONFLICT (source_id, entity_id) DO UPDATE SET
+                first_expected_at = least(monitoring_expectations.first_expected_at, excluded.first_expected_at)
+        """, list(zip(*persisted, strict=True)))
     expected = {(source, entity) for _, source, entity in quality._expected_entities(config)}
     expected.update((f"source/{name}", f"source/{name}") for name in quality.enabled_collectors(config))
     connection.execute("""
@@ -557,35 +591,87 @@ def _remember_monitoring_expectations(
         )
         GROUP BY e.source_id, e.entity_id
     """, [as_of, as_of])
+    rows = [[source, entity, first.isoformat()] for source, entity, first in connection.execute("""
+        SELECT source_id, entity_id, first_expected_at
+        FROM monitoring_expectations ORDER BY source_id, entity_id
+    """).fetchall()]
+    if rows != persisted:
+        with _temporary_path(journal) as temporary:
+            with temporary.open("w", encoding="utf-8") as stream:
+                json.dump(rows, stream)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, journal)
+            _sync_directory(journal.parent)
+
+
+type _Rows = dict[str, list[dict[str, Any]]]
+
+
+def _rows_by_run(
+    store: RawStore, paths: Iterable[Path], collectors: set[str] | None,
+) -> Iterator[tuple[str, _Rows]]:
+    for run_id, run in groupby(_records(paths), key=lambda row: row.run_id):
+        try:
+            outcomes = store.read_manifest(run_id)["collector_outcomes"]
+        except FileNotFoundError:
+            outcomes = {}
+        rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for (_, collector), source in groupby(run, key=lambda row: (row.source_id, row.collector)):
+            if collectors is not None and collector not in collectors and collector != "pipeline":
+                continue
+            for table, records in _source_rows(tuple(source), outcomes).items():
+                rows[table].extend(records)
+        yield run_id, rows
+
+
+class _ReplayEvidence:
+    """Reuse decoded evidence across complete, append-only demo runs."""
+
+    def __init__(self) -> None:
+        self.files: set[Path] = set()
+        self.rows: dict[str, _Rows] = {}
+
+    def load(
+        self, store: RawStore, paths: tuple[Path, ...], collectors: set[str] | None,
+    ) -> list[tuple[str, _Rows]]:
+        published = set(paths)
+        additions = dict(_rows_by_run(store, sorted(published - self.files), collectors))
+        if not self.files <= published or self.rows.keys() & additions.keys():
+            self.rows = dict(_rows_by_run(store, paths, collectors))
+        else:
+            self.rows.update(additions)
+        self.files = published
+        return sorted(self.rows.items())
 
 
 def _rebuild_locked(
     store: RawStore, window_start: datetime | None, window_end: datetime | None,
-    *, config: Config | None = None, as_of: datetime | None = None,
+    *, config: Config | None = None, as_of: datetime | None = None, replay: _ReplayEvidence | None = None,
 ) -> Path:
     if as_of is not None:
         require_utc(as_of)
     collectors = quality.enabled_collectors(config) if config is not None else None
     path = store.data_dir / "analytics.duckdb"
+    analytics_existed = path.exists()
     columns = {table: _columns(table) for table in _TABLES}
-    with duckdb.connect(str(path), config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as connection:
+    with duckdb.connect(str(path), config={"autoinstall_known_extensions": "false", "TimeZone": "UTC", "threads": "1"}) as connection:
         connection.begin()
         quality.create_results(connection)
         for table, fields in columns.items():
             schema = ", ".join(f"{name} {dtype.removesuffix('?')}" for name, dtype in fields)
             connection.execute(f"CREATE TEMP TABLE stage_{table} ({schema})")
-        for run_id, run in groupby(_records(store), key=lambda row: row.run_id):
-            try:
-                outcomes = store.read_manifest(run_id)["collector_outcomes"]
-            except FileNotFoundError:
-                outcomes = {}
-            rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for (_, collector), source in groupby(run, key=lambda row: (row.source_id, row.collector)):
-                if collectors is not None and collector not in collectors and collector != "pipeline":
-                    continue
-                for table, records in _source_rows(tuple(source), outcomes).items():
-                    rows[table].extend(records)
-            _stage(connection, columns, rows, as_of)
+        staged: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        files = store.raw_files()
+        runs = _rows_by_run(store, files, collectors) if replay is None else replay.load(store, files, collectors)
+        for _, run in runs:
+            for table, records in run.items():
+                staged[table].extend(records)
+            if len(staged["collection_runs"]) + len(staged["collection_results"]) >= 128:
+                _stage(connection, columns, staged, as_of)
+                staged.clear()
+        _stage(connection, columns, staged, as_of)
         _publish(connection, "collection_results", _TABLES["collection_results"])
         _build_runs(connection, store)
         if collectors is not None:
@@ -601,7 +687,10 @@ def _rebuild_locked(
             quality.finish(connection, config, as_of, tuple(
                 table for table in _OBSERVATIONS.values() if table != "task_coverage"
             ))
-            _remember_monitoring_expectations(connection, config, as_of)
+            _remember_monitoring_expectations(
+                connection, config, as_of, store.data_dir / MONITORING_EXPECTATIONS_FILE,
+                analytics_existed=analytics_existed,
+            )
         connection.commit()
     return path
 

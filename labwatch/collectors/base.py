@@ -65,6 +65,8 @@ class HTTPRequest:
                 # HTTP authorization schemes and Proxmox's id=secret format.
                 values.add(value.partition(" ")[2])
                 values.add(value.rpartition("=")[2])
+                if name == "authorization" and value.startswith("PVEAPIToken="):
+                    values.add(value.removeprefix("PVEAPIToken=").rpartition("=")[0])
         return tuple(sorted(values - {""}))
 
 
@@ -78,6 +80,8 @@ class HTTPResponse:
     def __post_init__(self) -> None:
         if type(self.status_code) is not int or not 100 <= self.status_code <= 599:
             raise ValueError("invalid HTTP response status")
+        if not isinstance(self.body, bytes):
+            raise IOFailure(ErrorCode.INVALID_RESPONSE)
         _elapsed(self.elapsed_ms)
         object.__setattr__(self, "headers", _headers(self.headers))
 
@@ -103,6 +107,10 @@ class CommandResult:
 
     def __post_init__(self) -> None:
         _elapsed(self.elapsed_ms)
+
+
+class FixtureMismatch(AssertionError):
+    """The offline fixture did not match the attempted I/O."""
 
 
 class IOFailure(Exception):
@@ -251,7 +259,7 @@ class FixtureTransport:
     def request(self, request: HTTPRequest) -> HTTPResponse:
         if self._position >= len(self._exchanges):
             self._unexpected = True
-            raise AssertionError("unexpected HTTP request after fixture exhaustion")
+            raise FixtureMismatch("unexpected HTTP request after fixture exhaustion")
         exchange = self._exchanges[self._position]
         public_headers = tuple((name, value) for name, value in request.headers if not sensitive_name(name))
         sensitive_headers = tuple(name for name, _ in request.headers if sensitive_name(name))
@@ -262,7 +270,7 @@ class FixtureTransport:
             expected.max_response_bytes, expected.ca_file, exchange.sensitive_headers,
         ):
             self._unexpected = True
-            raise AssertionError(f"unexpected HTTP request at fixture index {self._position}")
+            raise FixtureMismatch(f"unexpected HTTP request at fixture index {self._position}")
         self._position += 1
         if exchange.error is not None:
             raise IOFailure(exchange.error)
@@ -273,9 +281,9 @@ class FixtureTransport:
 
     def assert_exhausted(self) -> None:
         if self._unexpected:
-            raise AssertionError("unexpected HTTP fixture exchanges")
+            raise FixtureMismatch("unexpected HTTP fixture exchanges")
         if self._position != len(self._exchanges):
-            raise AssertionError("unused HTTP fixture exchanges")
+            raise FixtureMismatch("unused HTTP fixture exchanges")
 
 
 class FixtureRunner:
@@ -306,11 +314,11 @@ class FixtureRunner:
     def run(self, command: Command) -> CommandResult:
         if self._position >= len(self._exchanges):
             self._unexpected = True
-            raise AssertionError("unexpected command after fixture exhaustion")
+            raise FixtureMismatch("unexpected command after fixture exhaustion")
         exchange = self._exchanges[self._position]
         if command != exchange.command:
             self._unexpected = True
-            raise AssertionError(f"unexpected command at fixture index {self._position}")
+            raise FixtureMismatch(f"unexpected command at fixture index {self._position}")
         self._position += 1
         if exchange.error is not None:
             raise IOFailure(exchange.error)
@@ -319,6 +327,6 @@ class FixtureRunner:
 
     def assert_exhausted(self) -> None:
         if self._unexpected:
-            raise AssertionError("unexpected command fixture exchanges")
+            raise FixtureMismatch("unexpected command fixture exchanges")
         if self._position != len(self._exchanges):
-            raise AssertionError("unused command fixture exchanges")
+            raise FixtureMismatch("unused command fixture exchanges")

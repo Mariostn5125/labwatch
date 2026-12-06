@@ -1,11 +1,13 @@
 """Durable ntfy delivery and incident cooldowns."""
 
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 import json
+from pathlib import Path
 import socket
 import ssl
 import time
@@ -14,7 +16,7 @@ from uuid import UUID, uuid4
 
 import duckdb
 
-from labwatch.alerts import AlertReason, Incident, ProblemFamily, _run_locked
+from labwatch.alerts import AlertReason, Incident, ProblemFamily, _evaluate_snapshot, _run_locked
 from labwatch.collectors.base import Clock, HTTPRequest, HTTPResponse, HTTPTransport, IOFailure
 from labwatch.config import Config, ConfigError
 from labwatch.models import ErrorCode, require_utc
@@ -29,6 +31,9 @@ _FAMILY_DETAILS = {
     ProblemFamily.SERVICE_AVAILABILITY: ("Service availability", 4),
     ProblemFamily.MONITORING: ("Monitoring", 4),
 }
+_MAX_MESSAGE_BYTES = 4096
+_MAX_TITLE_BYTES = 256
+
 _TRANSIENT_ERRORS = {
     ErrorCode.TIMEOUT, ErrorCode.CONNECTION, ErrorCode.CONNECTION_REFUSED, ErrorCode.DNS,
 }
@@ -61,24 +66,25 @@ class _NtfyTransport:
     """Direct HTTPS with certificate verification and no redirect handling."""
 
     def request(self, request: HTTPRequest) -> HTTPResponse:
-        url = urlsplit(request.url)
-        connection = HTTPSConnection(url.netloc, timeout=request.timeout_seconds)
         started = time.monotonic()
         try:
-            connection.request(request.method, url.path, body=request.body, headers=dict(request.headers))
-            with connection.getresponse() as response:
-                # Only the status matters. Avoid reading or logging any response content.
-                return HTTPResponse(response.status, b"", (time.monotonic() - started) * 1000)
+            url = urlsplit(request.url)
+            with closing(HTTPSConnection(url.netloc, timeout=request.timeout_seconds)) as connection:
+                connection.request(request.method, url.path, body=request.body, headers=dict(request.headers))
+                with connection.getresponse() as response:
+                    # Only the status matters. Avoid reading or logging any response content.
+                    return HTTPResponse(response.status, b"", (time.monotonic() - started) * 1000)
         except ssl.SSLError:
-            raise IOFailure(ErrorCode.TLS) from None
+            code = ErrorCode.TLS
         except socket.gaierror:
-            raise IOFailure(ErrorCode.DNS) from None
+            code = ErrorCode.DNS
         except TimeoutError:
-            raise IOFailure(ErrorCode.TIMEOUT) from None
+            code = ErrorCode.TIMEOUT
         except OSError:
-            raise IOFailure(ErrorCode.CONNECTION) from None
-        finally:
-            connection.close()
+            code = ErrorCode.CONNECTION
+        except (HTTPException, ValueError, OverflowError):
+            code = ErrorCode.INVALID_RESPONSE
+        raise IOFailure(code)
 
 
 def _create_tables(db: duckdb.DuckDBPyConnection) -> None:
@@ -97,34 +103,64 @@ def _create_tables(db: duckdb.DuckDBPyConnection) -> None:
         )
     """)
 
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS alert_evaluation_clock (
+            singleton BOOLEAN PRIMARY KEY CHECK (singleton), evaluated_at TIMESTAMPTZ NOT NULL
+        )
+    """)
+
 
 def _enqueue(db: duckdb.DuckDBPyConnection, incident: Incident, as_of: datetime, delivery_id: str) -> None:
     family, priority = _FAMILY_DETAILS[incident.family]
     title = f"Labwatch: {family} - {incident.entity}"
-    lines = []
+    if len(title.encode("utf-8")) > _MAX_TITLE_BYTES:
+        title = title.encode("utf-8")[:_MAX_TITLE_BYTES - 3].decode("utf-8", errors="ignore") + "..."
+    footer = f"\n\nDelivery ID: {delivery_id}\n"
+    reason_blocks = []
     for reason in incident.reasons:
         values = ", ".join(f"{name}={value if value is not None else 'unknown'}" for name, value in reason.observed)
         evidence = ", ".join(at.isoformat() for at in reason.evidence_times)
-        lines.extend((
-            f"- {reason.rule_id} ({reason.kind}) on {reason.entity}",
-            f"  Observed: {values or 'none'}",
-            f"  Evidence times (UTC): {evidence or 'none'}",
-        ))
-    body = "\n".join(lines)
+        reason_blocks.append(
+            f"- {reason.rule_id} ({reason.kind}) on {reason.entity}\n"
+            f"  Observed: {values or 'none'}\n"
+            f"  Evidence times (UTC): {evidence or 'none'}"
+        )
+    body = "\n".join(reason_blocks)
+    if len((body + footer).encode("utf-8")) > _MAX_MESSAGE_BYTES:
+        notice = "\nAdditional reasons omitted. See the Labwatch report."
+        budget = _MAX_MESSAGE_BYTES - len((notice + footer).encode("utf-8"))
+        included = []
+        for block in reason_blocks:
+            budget -= len(block.encode("utf-8")) + 1
+            if budget < 0:
+                break
+            included.append(block)
+        body = ("\n".join(included) + notice).lstrip("\n")
     payload_hash = sha256(json.dumps([title, priority, body]).encode("utf-8")).hexdigest()
     db.execute("""
         INSERT INTO alert_outbox (delivery_id, incident_key, payload_hash, title, priority, body, queued_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, [delivery_id, incident.key, payload_hash, title, priority, f"{body}\n\nDelivery ID: {delivery_id}\n", as_of])
+    """, [delivery_id, incident.key, payload_hash, title, priority, body + footer, as_of])
 
 
 def _queue(
     db: duckdb.DuckDBPyConnection, incidents: tuple[Incident, ...], as_of: datetime, *, evaluation_failed: bool,
     delivery_id_factory: Callable[[], UUID],
 ) -> set[str]:
+    (watermark,) = db.execute("""
+        SELECT greatest((SELECT max(evaluated_at) FROM alert_evaluation_clock),
+                        max(last_seen_at), max(last_sent_at)) FROM alert_state
+    """).fetchone()
+    if watermark is not None and as_of < watermark:
+        # An older clock reading must not resolve or reopen newer incidents.
+        return {incident.key for incident in incidents}
     suppressed: set[str] = set()
     db.begin()
     if not evaluation_failed:
+        db.execute("""
+            INSERT INTO alert_evaluation_clock VALUES (true, ?)
+            ON CONFLICT (singleton) DO UPDATE SET evaluated_at = excluded.evaluated_at
+        """, [as_of])
         db.execute("""
             UPDATE alert_state SET active = false
             WHERE active AND NOT list_contains(?::VARCHAR[], incident_key)
@@ -191,13 +227,13 @@ def _record_sent(db: duckdb.DuckDBPyConnection, delivery: _Pending, sent_at: dat
 
 def _deliver(
     db: duckdb.DuckDBPyConnection, config: Config, transport: HTTPTransport, suppressed: set[str],
-    now: Callable[[], datetime], sleep: Callable[[float], None],
+    now: Callable[[], datetime], sleep: Callable[[float], None], as_of: datetime,
 ) -> DeliveryResult:
     pending = [_Pending(*row) for row in db.execute("""
         SELECT delivery_id, incident_key, title, priority, body FROM alert_outbox
-        WHERE sent_at IS NULL AND NOT list_contains(?::VARCHAR[], incident_key)
+        WHERE sent_at IS NULL AND queued_at <= ? AND NOT list_contains(?::VARCHAR[], incident_key)
         ORDER BY queued_at, incident_key
-    """, [sorted(suppressed)]).fetchall()]
+    """, [as_of, sorted(suppressed)]).fetchall()]
     if not pending:
         return DeliveryResult(0, len(suppressed), ())
 
@@ -220,7 +256,7 @@ def _deliver(
         )
         error = _send(transport, request, config.runtime.max_attempts, sleep)
         if error is None:
-            _record_sent(db, delivery, now())
+            _record_sent(db, delivery, max(as_of, now()))
         else:
             db.execute("UPDATE alert_outbox SET last_error = ? WHERE delivery_id = ?", [error, delivery.delivery_id])
             failures.append(DeliveryFailure(delivery.delivery_id, error))
@@ -230,8 +266,9 @@ def _deliver(
 def run(
     config: Config, *, http: HTTPTransport | None = None, clock: Clock | None = None,
     sleep: Callable[[float], None] = time.sleep, delivery_id_factory: Callable[[], UUID] | None = None,
+    _snapshot: Path | None = None,
 ) -> DeliveryResult:
-    """Refresh evidence, queue due incidents and deliver outstanding messages under one lock."""
+    """Queue due incidents and deliver under one lock, refreshing evidence unless replay supplied it."""
     store = RawStore(config.runtime.data_dir)
     transport = http if http is not None else _NtfyTransport()
 
@@ -242,7 +279,9 @@ def run(
         as_of = now()
         evaluation_failed = False
         try:
-            incidents = _run_locked(config, store, as_of).incidents
+            evaluation = (_evaluate_snapshot(_snapshot, config, as_of) if _snapshot is not None
+                          else _run_locked(config, store, as_of))
+            incidents = evaluation.incidents
         except (duckdb.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
             evaluation_failed = True
             incidents = (Incident(
@@ -256,5 +295,5 @@ def run(
             _create_tables(db)
             suppressed = _queue(db, incidents, as_of, evaluation_failed=evaluation_failed,
                                 delivery_id_factory=delivery_id_factory or uuid4)
-            delivery = _deliver(db, config, transport, suppressed, now, sleep)
+            delivery = _deliver(db, config, transport, suppressed, now, sleep, as_of)
     return DeliveryResult(delivery.sent, delivery.suppressed, delivery.failures, evaluation_failed)

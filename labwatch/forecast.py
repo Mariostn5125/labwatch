@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby, takewhile
+from pathlib import Path
 import statistics
 from typing import NamedTuple
 
@@ -68,6 +69,20 @@ def _estimate(result: Forecast, samples: Sequence[_Sample], config: Config) -> F
             reason = "stale"
         return ForecastSummary(result._replace(full_at=full_at, reason=reason))
 
+    # A lasting step across half the capacity is a new usage regime. A single
+    # interior spike that immediately returns to the prior range stays an outlier.
+    discontinuity = False
+    for index in range(len(segment) - 1, 0, -1):
+        previous, current = segment[index - 1:index + 1]
+        if 2 * abs(current.used - previous.used) < latest.capacity:
+            continue
+        if index + 1 < len(segment) and 2 * abs(segment[index + 1].used - previous.used) < latest.capacity:
+            continue
+        if index >= 2 and 2 * abs(current.used - segment[index - 2].used) < latest.capacity:
+            continue
+        segment = segment[index:]
+        discontinuity = True
+        break
     first = segment[0]
     # Count occupied cadence slots over the observed segment, with half an interval of jitter.
     cadence = config.runtime.collection_interval_seconds
@@ -87,7 +102,7 @@ def _estimate(result: Forecast, samples: Sequence[_Sample], config: Config) -> F
 
     if (len(days) < max(2, config.forecast.minimum_samples)
             or days[-1] < config.forecast.minimum_days or coverage < 0.80):
-        reason = "insufficient_data" if full_at is None else None
+        reason = ("usage_discontinuity" if discontinuity else "insufficient_data") if full_at is None else None
         return summary._replace(forecast=result._replace(full_at=full_at, reason=reason))
 
     slope, intercept = statistics.linear_regression(days, medians)
@@ -122,38 +137,51 @@ def evaluate(db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime) 
     proxmox_pools = config.proxmox.storage_pools
     zfs_pools = tuple(f"zfs/{pool}" for pool in config.zfs.pools) if config.zfs.enabled else ()
     pools: dict[str, list[_Sample]] = {pool_id: [] for pool_id in sorted(proxmox_pools + zfs_pools)}
+    ambiguous: set[str] = set()
 
     rows = db.execute("""
-        WITH usable AS (
-            SELECT entity_id, least(collected_at, observed_at) AS sample_at, used_bytes, total_bytes
+        WITH distinct_samples AS (
+            SELECT DISTINCT entity_id, least(collected_at, observed_at) AS sample_at, used_bytes, total_bytes
             FROM pool_samples
             WHERE ((source_id = 'source/proxmox' AND entity_id IN (SELECT unnest(?::VARCHAR[])))
                 OR (source_id = 'source/zfs' AND entity_id IN (SELECT unnest(?::VARCHAR[]))))
                 AND total_bytes > 0 AND least(collected_at, observed_at) <= ?
-            QUALIFY row_number() OVER (
-                PARTITION BY entity_id, sample_at ORDER BY collected_at DESC, run_id DESC, record_id DESC
-            ) = 1
+        ), samples AS (
+            SELECT entity_id, sample_at, first(used_bytes) AS used_bytes,
+                first(total_bytes) AS total_bytes, count(*) > 1 AS conflicting
+            FROM distinct_samples GROUP BY entity_id, sample_at
         )
-        SELECT * FROM usable
+        SELECT * FROM samples
         QUALIFY sample_at >= ? OR row_number() OVER (PARTITION BY entity_id ORDER BY sample_at DESC) = 1
         ORDER BY entity_id, sample_at
     """, [list(proxmox_pools), list(zfs_pools), as_of, window_start]).fetchall()
-    for pool_id, at, used, capacity in rows:
-        pools[pool_id].append(_Sample(at, used, capacity))
+    for pool_id, at, used, capacity, conflicting in rows:
+        if conflicting:
+            pools[pool_id].clear()
+            ambiguous.add(pool_id)
+        else:
+            ambiguous.discard(pool_id)
+            pools[pool_id].append(_Sample(at, used, capacity))
     return tuple(
-        _estimate(Forecast(pool_id, as_of, window_start), samples, config)
+        ForecastSummary(Forecast(pool_id, as_of, window_start, reason="ambiguous_sample"))
+        if pool_id in ambiguous else _estimate(Forecast(pool_id, as_of, window_start), samples, config)
         for pool_id, samples in pools.items()
     )
 
 
-def run(config: Config, *, clock: Clock | None = None) -> tuple[ForecastSummary, ...]:
-    """Refresh telemetry and atomically replace the forecast snapshot."""
+
+def run(
+    config: Config, *, clock: Clock | None = None, _snapshot: Path | None = None,
+) -> tuple[ForecastSummary, ...]:
+    """Atomically replace the forecasts, refreshing telemetry unless replay supplied it."""
     store = RawStore(config.runtime.data_dir)
     as_of = clock.now() if clock is not None else datetime.now(UTC)
     with store.write_lock():
         # Use the configured rebuild from quality.load and hold its lock through forecast publication.
-        path = _rebuild_locked(store, None, None, config=config, as_of=as_of)
-        with duckdb.connect(str(path), config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as db:
+        path = _snapshot or _rebuild_locked(store, None, None, config=config, as_of=as_of)
+        with duckdb.connect(str(path), config={
+            "autoinstall_known_extensions": "false", "TimeZone": "UTC", "threads": "1",
+        }) as db:
             db.begin()
             summaries = evaluate(db, config, as_of=as_of)
             db.execute("""

@@ -52,20 +52,23 @@ def _no_devices(text: str) -> bool:
 
 
 def _unsigned(text: str) -> int:
-    if re.fullmatch(r"[0-9]+", text) is None:
-        raise ValueError("expected a nonnegative integer")
+    if re.fullmatch(r"[0-9]{1,20}", text) is None or int(text) >= 2**64:
+        raise ValueError("expected an unsigned 64-bit integer")
     return int(text)
 
 
 def _memory_bytes(text: str) -> int:
-    return _unsigned(text) * 2**20
+    value = _unsigned(text) * 2**20
+    if value >= 2**64:
+        raise ValueError("GPU memory bytes are out of range")
+    return value
 
 
 def _decimal(text: str) -> float:
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text) is None:
         raise ValueError("expected a nonnegative decimal")
     value = float(text)
-    if not math.isfinite(value):
+    if (value == 0 and any(digit in "123456789" for digit in text)) or not math.isfinite(value):
         raise ValueError("expected a finite value")
     return value
 
@@ -113,6 +116,8 @@ def parse_nvidia_smi_output(payload: bytes | str, *, envelope: RawEnvelope) -> G
     Blank lines are ignored. Duplicate UUIDs invalidate every copy of that GPU.
     A row needs a valid UUID for identity even if all its metrics are unavailable.
     """
+    if not isinstance(payload, (str, bytes)):
+        return GPUParseResult(errors=(_error(envelope, ErrorCode.INVALID_RESPONSE),))
     text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
     if _no_devices(text):
         return GPUParseResult(no_devices=True)
@@ -120,6 +125,7 @@ def parse_nvidia_smi_output(payload: bytes | str, *, envelope: RawEnvelope) -> G
         return GPUParseResult(errors=(_error(envelope, ErrorCode.INCOMPLETE),))
 
     seen: set[str] = set()
+    indices: dict[int, str] = {}
     observations: dict[str, Observation] = {}
     errors: list[CollectionError] = []
     for line in text.split("\n"):
@@ -136,6 +142,13 @@ def parse_nvidia_smi_output(payload: bytes | str, *, envelope: RawEnvelope) -> G
             seen.add(entity_id)
             if duplicate or len(fields) != 8 or "\ufffd" in line:
                 raise ValueError("invalid GPU row")
+            index = None if fields[0] in _UNAVAILABLE else _unsigned(fields[0])
+            if index is not None:
+                previous = indices.setdefault(index, entity_id)
+                if previous != entity_id:
+                    if observations.pop(previous, None) is not None:
+                        errors.append(_error(envelope, ErrorCode.INVALID_RESPONSE, previous))
+                    raise ValueError("duplicate GPU index")
             values = _values(gpu_id, [fields[0], *fields[2:]])
         except (csv.Error, ValueError):
             if entity_id is not None:

@@ -10,7 +10,7 @@ from labwatch.collectors import gpu, http, proxmox, zfs
 from labwatch.collectors.base import CollectionContext, Collector, IOFailure
 from labwatch.collectors.proxmox_backups import BackupEnrichment
 from labwatch.models import CollectionError, CollectionOutcome, CollectionResult, ErrorCode, Observation, ParseStatus
-from labwatch.rebuild import _rebuild_locked, _validate_window
+from labwatch.rebuild import _ReplayEvidence, _rebuild_locked, _validate_window
 from labwatch.store import RawStore
 
 
@@ -25,7 +25,7 @@ def _backup_collector(context: CollectionContext, store: RawStore, as_of: dateti
     cursors: tuple[proxmox.TaskCursor, ...] = ()
     if path.exists():
         with duckdb.connect(str(path), read_only=True, config={
-            "autoinstall_known_extensions": "false", "TimeZone": "UTC",
+            "autoinstall_known_extensions": "false", "TimeZone": "UTC", "threads": "1",
         }) as db:
             if db.execute("""
                 SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'task_coverage')
@@ -94,6 +94,7 @@ def _failed_result(
 def collect(
     context: CollectionContext, *, collectors: Mapping[str, Collector] | None = None,
     window_start: datetime | None = None, window_end: datetime | None = None, backup_history: bool = False,
+    _replay: _ReplayEvidence | None = None,
 ) -> tuple[CollectionResult, ...]:
     """Collect and persist in source order. Overrides can supply Proxmox history options."""
     _validate_window(window_start, window_end)
@@ -110,6 +111,9 @@ def collect(
     results = []
     with store.start_run(
         context.run_id, started_at=context.clock.now(), expected_collectors=tuple(enabled), record_details=True,
+        # Demo output is disposable until the replay completes. Its completed
+        # manifests and every Parquet part are still synced before publication.
+        _sync_intermediate=_replay is None,
     ) as run:
         for name, default in enabled.items():
             collector = collectors.get(name, default) if collectors is not None else default
@@ -130,5 +134,5 @@ def collect(
             results.append(result)
         completed_at = context.clock.now()
         run.finish(completed_at)
-        _rebuild_locked(store, window_start, window_end, config=config, as_of=completed_at)
+        _rebuild_locked(store, window_start, window_end, config=config, as_of=completed_at, replay=_replay)
     return tuple(results)

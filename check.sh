@@ -12,3 +12,4 @@ if ! "$python" -c 'import duckdb' 2>/dev/null; then
 fi
 "$python" -m unittest discover
 "$python" -m compileall -q labwatch tests
+printf 'OK\n'

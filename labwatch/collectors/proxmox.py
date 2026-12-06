@@ -43,14 +43,14 @@ Endpoints do not supply a sample timestamp, so observed_at remains None.
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import json
-import math
 import re
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote, urlencode
 
 from labwatch.config import ConfigError
-from labwatch.collectors.base import CollectionContext, HTTPRequest, IOFailure
+from labwatch.collectors.base import CollectionContext, FixtureMismatch, HTTPRequest, IOFailure
 from labwatch.models import (
     CollectionError, CollectionOutcome, CollectionResult, ErrorCode, Observation,
     ParseStatus, RawEnvelope, Scalar, require_utc,
@@ -92,8 +92,11 @@ def _data(payload: bytes | str) -> object:
     try:
         if isinstance(payload, bytes):
             payload = payload.decode("utf-8")
-        document = _object(json.loads(payload, parse_constant=_reject_constant, object_pairs_hook=_unique_object))
-    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        document = _object(json.loads(payload, parse_float=Decimal, parse_constant=_reject_constant,
+                                      object_pairs_hook=_unique_object))
+    except ParseError:
+        raise
+    except (ValueError, TypeError, RecursionError, InvalidOperation):
         raise ParseError("malformed JSON response") from None
     return _required(document, "data")
 
@@ -105,19 +108,29 @@ def _required(row: dict[str, object], key: str) -> object:
 
 
 def _integer(value: object, *, positive: bool = False) -> int:
-    if type(value) is not int or value < (1 if positive else 0):
-        raise ParseError("expected a nonnegative integer or positive capacity/ID")
+    if type(value) is not int or not (1 if positive else 0) <= value < 2**64:
+        raise ParseError("expected an unsigned 64-bit integer within range")
     return value
 
 
+def _positive_id(text: str) -> int:
+    digits = text.lstrip("0") or "0"
+    if len(digits) > 20:
+        raise ParseError("guest ID is out of range")
+    return _integer(int(digits), positive=True)
+
+
 def _ratio(value: object) -> float:
-    if type(value) not in (int, float) or not 0 <= value <= 1 or not math.isfinite(value):
+    if type(value) not in (int, Decimal) or not 0 <= value <= 1:
         raise ParseError("CPU or storage fraction must be finite and between zero and one")
-    return float(value) * 100
+    fraction = float(value)
+    if fraction == 0 and value != 0:
+        raise ParseError("CPU or storage fraction underflows")
+    return fraction * 100
 
 
 def _text(value: object) -> str:
-    if not isinstance(value, str) or not value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
         raise ParseError("expected a nonempty string without controls")
     return value
 
@@ -218,7 +231,7 @@ def parse_storage(payload: bytes | str, *, node: str, envelope: RawEnvelope) -> 
         _usage(used, total)
         available = _integer(row["avail"]) if "avail" in row else None
         if available is not None:
-            _usage(available, total)
+            _usage(used + available, total)
         if "used_fraction" in row:
             _ratio(row["used_fraction"])
         entity_id = f"{node}/storage/{storage}"
@@ -275,8 +288,15 @@ def _fetch(
                 response.body.decode("utf-8")
             except UnicodeError:
                 code, status = ErrorCode.INVALID_RESPONSE, ParseStatus.INVALID
+    except FixtureMismatch:
+        raise
     except IOFailure as error:
         code = error.code
+    except TimeoutError:
+        code = ErrorCode.TIMEOUT
+    except Exception:
+        # Adapter exceptions may carry the request URL or authorization value.
+        code = ErrorCode.INVALID_RESPONSE
     if code is not None and status != ParseStatus.INVALID:
         status = ParseStatus.ERROR
     return context.envelope(
@@ -394,8 +414,10 @@ def parse_tasks(payload: bytes | str, *, node: str, envelope: RawEnvelope) -> tu
             result = "success" if status == "OK" else "failure"
         guest = row.get("id")
         guest_id = None
-        if type(guest) is int or (isinstance(guest, str) and guest.isascii() and guest.isdigit()):
-            guest_id = _integer(int(guest), positive=True)
+        if type(guest) is int:
+            guest_id = _integer(guest, positive=True)
+        elif isinstance(guest, str) and guest.isascii() and guest.isdigit():
+            guest_id = _positive_id(guest)
         records.append(TaskRecord(
             task_id=_text(_required(row, "upid")), node=node, task_kind=_text(_required(row, "type")),
             guest_id=guest_id, started_at=started, ended_at=ended, result=result, exit_status=status,
@@ -420,7 +442,7 @@ def parse_backup_jobs(payload: bytes | str, *, envelope: RawEnvelope) -> tuple[B
             parts = re.split(r"[,;\s]+", targets.strip()) if targets.strip() else []
             if any(not part.isascii() or not part.isdigit() for part in parts):
                 raise ParseError("invalid backup target IDs")
-            target_ids = tuple(_integer(int(part), positive=True) for part in parts)
+            target_ids = tuple(_positive_id(part) for part in parts)
         elif isinstance(targets, list):
             target_ids = tuple(_integer(item, positive=True) for item in targets)
         else:

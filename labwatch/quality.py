@@ -33,14 +33,18 @@ def load(config: Config, *, clock: Clock | None = None) -> tuple[Path, tuple[Qua
     with store.write_lock():
         as_of = clock.now() if clock is not None else datetime.now(UTC)
         path = _rebuild_locked(store, None, None, config=config, as_of=as_of)
-        with duckdb.connect(str(path), read_only=True, config={
-            "autoinstall_known_extensions": "false", "TimeZone": "UTC",
-        }) as db:
-            rows = db.execute("""
-                SELECT run_id, entity_id, rule, severity, observed_at, detail
-                FROM quality_results ORDER BY entity_id, rule, observed_at, run_id, severity, detail
-            """).fetchall()
-    return path, tuple(QualityResult(*row) for row in rows)
+        return path, _read_failures(path)
+
+
+def _read_failures(path: Path) -> tuple[QualityResult, ...]:
+    with duckdb.connect(str(path), read_only=True, config={
+        "autoinstall_known_extensions": "false", "TimeZone": "UTC", "threads": "1",
+    }) as db:
+        rows = db.execute("""
+            SELECT run_id, entity_id, rule, severity, observed_at, detail
+            FROM quality_results ORDER BY entity_id, rule, observed_at, run_id, severity, detail
+        """).fetchall()
+    return tuple(QualityResult(*row) for row in rows)
 
 
 def enabled_collectors(config: Config) -> set[str]:

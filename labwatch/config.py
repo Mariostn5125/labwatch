@@ -364,7 +364,7 @@ def load_config(path: str | Path) -> Config:
     try:
         with path.open("rb") as stream:
             document = tomllib.load(stream)
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, RecursionError):
         # TOML and OS exception text can contain untrusted values or file contents.
         raise ConfigError(f"cannot read valid TOML configuration: {path}") from None
     root = _Table(document, "config", (

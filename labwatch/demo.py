@@ -5,7 +5,7 @@ from datetime import datetime
 from itertools import count
 import json
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import gettempdir, mkdtemp
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from labwatch import report, schedule
@@ -13,6 +13,7 @@ from labwatch.collectors.base import (
     CollectionContext, FixedClock, FixtureRunner, FixtureTransport, HTTPRequest, HTTPResponse,
 )
 from labwatch.config import HeartbeatConfig, SecretFile, load_config
+from labwatch.rebuild import MONITORING_EXPECTATIONS_FILE, _ReplayEvidence
 
 
 _DATA = Path(__file__).with_name("demo_data")
@@ -51,17 +52,25 @@ class _NtfyRecorder:
         return HTTPResponse(status, b"", elapsed_ms=1)
 
 
+def _check_data_dir(directory: Path) -> None:
+    if directory.is_relative_to(_PRODUCTION_DATA):
+        raise DemoOutputError("demo output overlaps the production data directory")
+    markers = (".write.lock", "analytics.duckdb", "state.duckdb", MONITORING_EXPECTATIONS_FILE)
+    for ancestor in (directory, *directory.parents):
+        if any((ancestor / marker).exists() or (ancestor / marker).is_symlink() for marker in markers):
+            raise DemoOutputError("demo output is inside a labwatch data directory")
+
+
 def _prepare_output(output_dir: Path | None) -> Path:
     if output_dir is None:
+        parent = Path(gettempdir())
+        _check_data_dir(parent.absolute())
+        _check_data_dir(parent.resolve())
         return Path(mkdtemp(prefix="labwatch-demo-")).resolve()
     if output_dir.absolute().is_relative_to(_PRODUCTION_DATA):
         raise DemoOutputError("demo output overlaps the production data directory")
     directory = output_dir.resolve()
-    if directory.is_relative_to(_PRODUCTION_DATA):
-        raise DemoOutputError("demo output overlaps the production data directory")
-    for ancestor in directory.parents:
-        if any((ancestor / marker).exists() for marker in (".write.lock", "analytics.duckdb", "state.duckdb")):
-            raise DemoOutputError("demo output is inside a labwatch data directory")
+    _check_data_dir(directory)
     if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
         raise DemoOutputError("demo output must be a new or empty directory")
     directory.mkdir(parents=True, exist_ok=True)
@@ -93,6 +102,7 @@ def run(output_dir: Path | None = None) -> Path:
         return uuid5(NAMESPACE_URL, f"labwatch/demo/v1/delivery/{next(deliveries)}")
 
     common = manifest["recordings"]
+    replay = _ReplayEvidence()
     for index, step in enumerate(manifest["steps"], start=1):
         if "skipped" in step:
             continue
@@ -101,7 +111,7 @@ def run(output_dir: Path | None = None) -> Path:
         runner = FixtureRunner.from_entries(common[item] for item in step["commands"])
         recorder.clock = clock
         context = CollectionContext(f"demo-{index:02d}", config, clock, http, runner)
-        failures = schedule.run(context, delivery_http=recorder, delivery_id_factory=delivery_id)
+        failures = schedule.run(context, delivery_http=recorder, delivery_id_factory=delivery_id, _replay=replay)
         http.assert_exhausted()
         runner.assert_exhausted()
         if failures != tuple(step.get("stage_failures", ())):

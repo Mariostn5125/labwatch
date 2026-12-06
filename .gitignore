@@ -10,3 +10,4 @@ build/
 *.log
 data/private/
 results/private/
+tmp*/

@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 import ctypes
+import errno
 from datetime import date, datetime
 import fcntl
 import json
@@ -40,16 +41,22 @@ class DataDirectoryLockedError(RuntimeError):
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
-_renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
-_renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-_renameat2.restype = ctypes.c_int
+_renameat2 = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+if _renameat2 is not None:
+    _renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    _renameat2.restype = ctypes.c_int
 
 
 def _rename_new(temporary: Path, destination: Path) -> None:
     """Publish atomically even if a destination appeared since the existence check."""
-    if _renameat2(_AT_FDCWD, os.fsencode(temporary), _AT_FDCWD, os.fsencode(destination), _RENAME_NOREPLACE):
+    if _renameat2 is not None:
+        if not _renameat2(_AT_FDCWD, os.fsencode(temporary), _AT_FDCWD, os.fsencode(destination), _RENAME_NOREPLACE):
+            return
         error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), str(destination))
+        if error not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise OSError(error, os.strerror(error), str(destination))
+    # Both paths are in the same directory. Linking also fails if the name exists.
+    os.link(temporary, destination)
 
 
 def _component(value: str, label: str) -> str:
@@ -77,16 +84,18 @@ def _sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def _write_manifest(destination: Path, manifest: RunManifest, *, replace: bool) -> None:
+def _write_manifest(destination: Path, manifest: RunManifest, *, replace: bool, sync: bool = True) -> None:
     with _temporary_path(destination) as temporary:
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(manifest, stream, indent=2)
             stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            if sync:
+                stream.flush()
+                os.fsync(stream.fileno())
         publish = os.replace if replace else _rename_new
         publish(temporary, destination)
-        _sync_directory(destination.parent)
+        if sync:
+            _sync_directory(destination.parent)
 
 
 def _write_parquet(connection: duckdb.DuckDBPyConnection, destination: Path, envelopes: Sequence[RawEnvelope]) -> None:
@@ -192,6 +201,7 @@ class RawStore:
     @contextmanager
     def start_run(
         self, run_id: str, *, started_at: datetime, expected_collectors: Sequence[str], record_details: bool = False,
+        _sync_intermediate: bool = True,
     ) -> Iterator["RawRun"]:
         """Hold the write lock until exit; optionally include replayable collection metadata."""
         require_utc(started_at)
@@ -205,7 +215,8 @@ class RawStore:
                 completed_parts=[], pending_parts=[], collector_outcomes={}, outcome="in_progress",
             )
             _write_manifest(path, manifest, replace=False)
-            run = RawRun(self.data_dir, path, manifest, record_details=record_details)
+            run = RawRun(self.data_dir, path, manifest, record_details=record_details,
+                         sync_intermediate=_sync_intermediate)
             try:
                 if record_details:
                     run._save(run._write_run_record(manifest, started_at, "start"))
@@ -217,23 +228,38 @@ class RawStore:
 class RawRun:
     """The writer yielded by RawStore.start_run, used within its lock scope."""
 
-    def __init__(self, data_dir: Path, manifest_path: Path, manifest: RunManifest, *, record_details: bool) -> None:
+    def __init__(
+        self, data_dir: Path, manifest_path: Path, manifest: RunManifest, *,
+        record_details: bool, sync_intermediate: bool,
+    ) -> None:
         self._data_dir = data_dir
         self._manifest_path = manifest_path
         self._manifest = manifest
         self._record_details = record_details
+        self._sync_intermediate = sync_intermediate
         self._attempted: dict[tuple[str, int], tuple[Path, ...]] = {}
         self._closed = False
+        self._connection: duckdb.DuckDBPyConnection | None = None
 
     def _close(self) -> None:
         self._closed = True
+        if self._connection is not None:
+            self._connection.close()
+
+    def _parquet(self, path: Path, envelopes: Sequence[RawEnvelope]) -> None:
+        if self._connection is None:
+            self._connection = duckdb.connect(config={"autoinstall_known_extensions": "false", "threads": "1"})
+        _write_parquet(self._connection, path, envelopes)
 
     def _require_active(self) -> None:
         if self._closed or self._manifest["completed_at"] is not None:
             raise RuntimeError("raw run is closed")
 
-    def _save(self, manifest: RunManifest) -> None:
-        _write_manifest(self._manifest_path, manifest, replace=True)
+    def _save(self, manifest: RunManifest, *, final: bool = False) -> None:
+        if final or self._sync_intermediate:
+            _write_manifest(self._manifest_path, manifest, replace=True)
+        else:
+            _write_manifest(self._manifest_path, manifest, replace=True, sync=False)
         self._manifest = manifest
 
     def write_result(self, result: CollectionResult, *, part_id: int = 0) -> tuple[Path, ...]:
@@ -267,15 +293,14 @@ class RawRun:
         pending = [name for name in self._manifest["pending_parts"] if name not in previous_names]
         self._save({**self._manifest, "pending_parts": pending + names})
         self._attempted[key] = tuple(files)
-        with duckdb.connect(config={"autoinstall_known_extensions": "false"}) as connection:
-            for path, envelopes in files.items():
-                try:
-                    _write_parquet(connection, path, envelopes)
-                except FileExistsError:
-                    # A file published outside this run's lock does not complete this part.
-                    name = path.relative_to(self._data_dir).as_posix()
-                    self._save({**self._manifest, "pending_parts": [item for item in pending + names if item != name]})
-                    raise
+        for path, envelopes in files.items():
+            try:
+                self._parquet(path, envelopes)
+            except FileExistsError:
+                # A file published outside this run's lock does not complete this part.
+                name = path.relative_to(self._data_dir).as_posix()
+                self._save({**self._manifest, "pending_parts": [item for item in pending + names if item != name]})
+                raise
 
         outcomes = self._manifest["collector_outcomes"].copy()
         outcome = result.outcome.value
@@ -297,8 +322,7 @@ class RawRun:
         path = self._data_dir / "raw" / "source=pipeline" / f"date={at.date()}" / f"{record.run_id}-{stage}.parquet"
         name = path.relative_to(self._data_dir).as_posix()
         self._save({**self._manifest, "pending_parts": [*self._manifest["pending_parts"], name]})
-        with duckdb.connect(config={"autoinstall_known_extensions": "false"}) as connection:
-            _write_parquet(connection, path, (record,))
+        self._parquet(path, (record,))
         return {**manifest, "completed_parts": sorted([*manifest["completed_parts"], name])}
 
     def finish(self, completed_at: datetime) -> None:
@@ -323,4 +347,4 @@ class RawRun:
         manifest.update(completed_at=completed_at.isoformat(), outcome=outcome)
         if self._record_details:
             manifest = self._write_run_record(manifest, completed_at, "finish")
-        self._save(manifest)
+        self._save(manifest, final=True)

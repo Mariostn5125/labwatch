@@ -13,7 +13,7 @@ from labwatch import alerts, forecast, quality
 from labwatch.collectors.base import Clock
 from labwatch.config import Config
 from labwatch.models import Scalar, require_utc
-from labwatch.rebuild import _OBSERVATIONS, _rebuild_locked
+from labwatch.rebuild import MONITORING_EXPECTATIONS_FILE, _OBSERVATIONS, _rebuild_locked
 from labwatch.store import RawStore, _sync_directory, _temporary_path
 
 
@@ -369,29 +369,35 @@ def _quality_and_incidents(
 def _delivery(state_path: Path, start: datetime, end: datetime, as_of: datetime) -> list[str]:
     lines = ["### Alert delivery", ""]
     if state_path.exists():
-        with duckdb.connect(str(state_path), read_only=True, config=_DB_CONFIG) as state:
-            has_outbox = state.execute("""
-                SELECT EXISTS (
-                    SELECT 1 FROM information_schema.tables
-                    WHERE table_catalog = current_database() AND table_name = 'alert_outbox'
-                )
-            """).fetchone()[0]
-            if has_outbox:
-                sent, pending, failures = state.execute("""
-                    SELECT count(*) FILTER (WHERE sent_at >= $start AND sent_at < $end),
-                        count(*) FILTER (WHERE sent_at IS NULL OR sent_at > $as_of),
-                        count(*) FILTER (WHERE sent_at IS NULL AND last_error IS NOT NULL)
-                    FROM alert_outbox WHERE queued_at <= $as_of
-                """, {"start": start, "end": end, "as_of": as_of}).fetchone()
-                return [*lines, f"Sent in the period: {sent:,}. Pending as of report: {pending:,}. "
-                        f"Outstanding delivery failures: {failures:,}.", ""]
+        try:
+            with duckdb.connect(str(state_path), read_only=True, config=_DB_CONFIG) as state:
+                has_outbox = state.execute("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_catalog = current_database() AND table_name = 'alert_outbox'
+                    )
+                """).fetchone()[0]
+                if has_outbox:
+                    sent, pending, failures = state.execute("""
+                        SELECT count(*) FILTER (WHERE sent_at >= $start AND sent_at < $end),
+                            count(*) FILTER (WHERE sent_at IS NULL OR sent_at > $as_of),
+                            count(*) FILTER (WHERE sent_at IS NULL AND last_error IS NOT NULL)
+                        FROM alert_outbox WHERE queued_at <= $as_of
+                    """, {"start": start, "end": end, "as_of": as_of}).fetchone()
+                    return [*lines, f"Sent in the period: {sent:,}. Pending as of report: {pending:,}. "
+                            f"Outstanding delivery failures: {failures:,}.", ""]
+        except duckdb.Error:
+            return [*lines, "Alert delivery history is unavailable.", ""]
     return [*lines, "No alert delivery history recorded.", ""]
 
 
 def _write_output(destination: Path, data_dir: Path, markdown: str) -> None:
     parent = destination.parent.resolve()
     data_dir = data_dir.resolve()
-    protected = {".write.lock", "analytics.duckdb", "analytics.duckdb.wal", "state.duckdb", "state.duckdb.wal"}
+    protected = {
+        ".write.lock", "analytics.duckdb", "analytics.duckdb.wal", "state.duckdb", "state.duckdb.wal",
+        MONITORING_EXPECTATIONS_FILE,
+    }
     protected_dirs = (data_dir / "raw", data_dir / "runs")
     if ((parent == data_dir and destination.name in protected)
             or any(parent.is_relative_to(path.resolve()) or parent / destination.name == path

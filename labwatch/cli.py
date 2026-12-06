@@ -47,7 +47,7 @@ def main(
             directory = run(args.output_dir)
         except DemoOutputError as error:
             parser.error(str(error))
-        except (duckdb.Error, AssertionError, OSError, ValueError, KeyError) as error:
+        except (duckdb.Error, AssertionError, OSError, ValueError, KeyError, RuntimeError) as error:
             print(f"labwatch: demo replay failed ({type(error).__name__})", file=sys.stderr)
             return 1
         print(f"Report: {directory / 'report.md'}")
@@ -158,7 +158,7 @@ def main(
             except DataDirectoryLockedError as error:
                 print(f"labwatch: {error}", file=sys.stderr)
                 return 1
-            except (duckdb.Error, OSError):
+            except (duckdb.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
                 print("labwatch: could not load telemetry", file=sys.stderr)
                 return 1
             print(f"Quality check: {len(failures)} failure(s)")

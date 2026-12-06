@@ -15,6 +15,7 @@ import duckdb
 from labwatch.cli import main
 from labwatch.config import SecretFile
 from labwatch.store import RawStore
+from tests.test_adversarial import SECRET_MARKERS, assert_produced_files_clean
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +39,10 @@ class DemoReplayTest(unittest.TestCase):
             secrets = stack.enter_context(patch.object(
                 SecretFile, "read", side_effect=AssertionError("unexpected secret file read"),
             ))
-            with patch("labwatch.demo.mkdtemp", side_effect=partial(mkdtemp, dir=directory)) as temporary:
+            with (
+                patch("labwatch.demo.gettempdir", return_value=str(directory)),
+                patch("labwatch.demo.mkdtemp", side_effect=partial(mkdtemp, dir=directory)) as temporary,
+            ):
                 default_stdout = cls.invoke("demo")
             temporary.assert_called_once()
             report_line, messages_line = default_stdout.splitlines()
@@ -133,6 +137,10 @@ class DemoReplayTest(unittest.TestCase):
         self.assertEqual(last_seen.isoformat(), self.manifest["report_at"])
         self.assertEqual(last_sent.isoformat(), guest["attempted_at"])
         self.assertGreater(last_seen, last_sent)
+
+    def test_replay_outputs_exclude_fixture_credentials(self) -> None:
+        markers = (*SECRET_MARKERS, "synthetic-demo", "demo-reader@demo-realm!demo-fixture")
+        assert_produced_files_clean(self, self.first, markers)
 
     def test_replay_outputs_are_repeatable(self) -> None:
         for relative in ("report.md", "fake-ntfy.json", "demo.toml"):

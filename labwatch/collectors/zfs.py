@@ -64,6 +64,8 @@ def parse_zpool_output(payload: bytes | str, *, pools: tuple[str, ...], envelope
     invalidates that pool, including an otherwise valid earlier copy. Blank lines
     are ignored; headers, extra columns and unconfigured rows are not telemetry.
     """
+    if not isinstance(payload, (str, bytes)):
+        return ZFSParseResult((), (_error(envelope, ErrorCode.INVALID_RESPONSE, None),))
     expected = set(pools)
     seen: set[str] = set()
     observations: dict[str, Observation] = {}
@@ -71,11 +73,7 @@ def parse_zpool_output(payload: bytes | str, *, pools: tuple[str, ...], envelope
     for raw_line in payload.splitlines():
         if not raw_line.strip():
             continue
-        try:
-            line = raw_line.decode("utf-8") if isinstance(raw_line, bytes) else raw_line
-        except UnicodeError:
-            errors.append(_error(envelope, ErrorCode.INVALID_RESPONSE, None))
-            continue
+        line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else raw_line
         fields = line.split("\t")
         pool = fields[0]
         entity = f"zfs/{pool}" if pool in expected else None
