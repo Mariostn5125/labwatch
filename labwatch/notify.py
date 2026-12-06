@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import duckdb
 
-from labwatch.alerts import Incident, ProblemFamily, _run_locked
+from labwatch.alerts import AlertReason, Incident, ProblemFamily, _run_locked
 from labwatch.collectors.base import Clock, HTTPRequest, HTTPResponse, HTTPTransport, IOFailure
 from labwatch.config import Config, ConfigError
 from labwatch.models import ErrorCode, require_utc
@@ -45,6 +45,7 @@ class DeliveryResult:
     sent: int
     suppressed: int
     failures: tuple[DeliveryFailure, ...]
+    evaluation_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,14 +120,15 @@ def _enqueue(db: duckdb.DuckDBPyConnection, incident: Incident, as_of: datetime)
 
 
 def _queue(
-    db: duckdb.DuckDBPyConnection, incidents: tuple[Incident, ...], as_of: datetime,
+    db: duckdb.DuckDBPyConnection, incidents: tuple[Incident, ...], as_of: datetime, *, evaluation_failed: bool,
 ) -> set[str]:
     suppressed: set[str] = set()
     db.begin()
-    db.execute("""
-        UPDATE alert_state SET active = false
-        WHERE active AND NOT list_contains(?::VARCHAR[], incident_key)
-    """, [[incident.key for incident in incidents]])
+    if not evaluation_failed:
+        db.execute("""
+            UPDATE alert_state SET active = false
+            WHERE active AND NOT list_contains(?::VARCHAR[], incident_key)
+        """, [[incident.key for incident in incidents]])
     outstanding = {key for (key,) in db.execute(
         "SELECT incident_key FROM alert_outbox WHERE sent_at IS NULL"
     ).fetchall()}
@@ -238,10 +240,20 @@ def run(
 
     with store.write_lock():
         as_of = now()
-        evaluation = _run_locked(config, store, as_of)
+        evaluation_failed = False
+        try:
+            incidents = _run_locked(config, store, as_of).incidents
+        except (duckdb.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
+            evaluation_failed = True
+            incidents = (Incident(
+                "monitoring/dataset", "dataset", ProblemFamily.MONITORING,
+                (AlertReason("telemetry-unavailable", "telemetry_unavailable", "dataset", (), (as_of,)),),
+                config.runtime.collection_interval_seconds,
+            ),)
         with duckdb.connect(str(store.data_dir / "state.duckdb"), config={
             "autoinstall_known_extensions": "false", "TimeZone": "UTC",
         }) as db:
             _create_tables(db)
-            suppressed = _queue(db, evaluation.incidents, as_of)
-            return _deliver(db, config, transport, suppressed, now, sleep)
+            suppressed = _queue(db, incidents, as_of, evaluation_failed=evaluation_failed)
+            delivery = _deliver(db, config, transport, suppressed, now, sleep)
+    return DeliveryResult(delivery.sent, delivery.suppressed, delivery.failures, evaluation_failed)

@@ -2,16 +2,17 @@
 
 import argparse
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 import sys
+from uuid import uuid4
 
-from labwatch.collectors.base import Clock, FixedClock, HTTPTransport
+from labwatch.collectors.base import Clock, CollectionContext, HTTPTransport, SubprocessRunner
 from labwatch.config import ConfigError, load_config
 
 
 def main(
     argv: Sequence[str] | None = None, *, clock: Clock | None = None, http: HTTPTransport | None = None,
+    runner: SubprocessRunner | None = None,
 ) -> int:
     """Run the selected command."""
     parser = argparse.ArgumentParser(prog="labwatch", description=__doc__)
@@ -23,6 +24,7 @@ def main(
         ("forecast", "Forecast storage exhaustion"),
         ("alert", "Evaluate and send grouped alerts"),
         ("report", "Write a weekly Markdown summary"),
+        ("run", "Run the scheduled collection and alert pipeline"),
     ):
         subparser = subparsers.add_parser(command, help=description)
         subparser.add_argument(
@@ -32,21 +34,52 @@ def main(
         if command == "report":
             subparser.add_argument("--output", type=Path, help="Write Markdown to this path instead of stdout")
     args = parser.parse_args(argv)
-    if args.command in ("check", "forecast", "alert", "report") and args.config is None:
+    if args.config is None:
         parser.error(f"{args.command} requires --config")
     if args.config is not None:
         try:
             config = load_config(args.config)
         except ConfigError as error:
             parser.error(str(error))
+        if args.command in ("collect", "run"):
+            import duckdb
+
+            from labwatch import pipeline, schedule
+            from labwatch.collectors.production import DirectHTTPTransport, LocalSubprocessRunner, SystemClock
+            from labwatch.models import CollectionOutcome
+            from labwatch.store import DataDirectoryLockedError
+
+            context = CollectionContext(
+                str(uuid4()), config, clock if clock is not None else SystemClock(),
+                http if http is not None else DirectHTTPTransport(),
+                runner if runner is not None else LocalSubprocessRunner(),
+            )
+            if args.command == "run":
+                failures = schedule.run(context, delivery_http=http)
+                for failure in failures:
+                    print(f"labwatch: {failure}", file=sys.stderr)
+                return int(bool(failures))
+            try:
+                results = pipeline.collect(context, backup_history=True)
+            except DataDirectoryLockedError as error:
+                print(f"labwatch: {error}", file=sys.stderr)
+                return 1
+            except (duckdb.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
+                print("labwatch: could not collect telemetry", file=sys.stderr)
+                return 1
+            for result in results:
+                detail = f" ({result.error_code.value})" if result.error_code is not None else ""
+                print(f"{result.source_id}: {result.outcome.value}{detail}")
+            return int(not results or any(result.outcome != CollectionOutcome.SUCCESS for result in results))
         if args.command == "report":
             import duckdb
 
+            from labwatch.collectors.production import SystemClock
             from labwatch.report import run
             from labwatch.store import DataDirectoryLockedError
 
             try:
-                report_clock = clock if clock is not None else FixedClock(datetime.now(UTC))
+                report_clock = clock if clock is not None else SystemClock()
                 markdown = run(config, clock=report_clock, output=args.output)
                 if args.output is None:
                     print(markdown, end="")
@@ -76,7 +109,9 @@ def main(
             print(f"Alerts: {delivery.sent} sent, {delivery.suppressed} suppressed, {len(delivery.failures)} failed")
             for failure in delivery.failures:
                 print(f"labwatch: delivery {failure.delivery_id} failed ({failure.code})", file=sys.stderr)
-            return int(bool(delivery.failures))
+            if delivery.evaluation_failed:
+                print("labwatch: could not evaluate telemetry", file=sys.stderr)
+            return int(delivery.evaluation_failed or bool(delivery.failures))
         if args.command == "forecast":
             import duckdb
 
@@ -112,4 +147,4 @@ def main(
                 print(f"{item.entity_id}\t{item.rule}\t{item.severity}\t{item.observed_at.isoformat()}\t"
                       f"{item.run_id or '-'}\t{item.detail}")
             return int(bool(failures))
-    parser.exit(2, f"labwatch: {args.command} is not implemented yet\n")
+    parser.error("unknown command")

@@ -2,15 +2,45 @@
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import duckdb
 
 from labwatch.collectors import gpu, http, proxmox, zfs
 from labwatch.collectors.base import CollectionContext, Collector, IOFailure
+from labwatch.collectors.proxmox_backups import BackupEnrichment
 from labwatch.models import CollectionError, CollectionOutcome, CollectionResult, ErrorCode, Observation, ParseStatus
 from labwatch.rebuild import _rebuild_locked, _validate_window
 from labwatch.store import RawStore
+
+
+def _backup_collector(context: CollectionContext, store: RawStore, as_of: datetime) -> proxmox.ProxmoxCollector:
+    # Cover the report week and the longest configured backup absence window.
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    midnight = as_of.replace(hour=0, minute=0, second=0, microsecond=0)
+    days = max((rule.missing_days or 0 for rule in context.config.alerts), default=0)
+    start = min(midnight - timedelta(days=7), as_of - timedelta(days=min(days, (as_of - epoch).days)))
+    start = max(start, epoch)
+    path = store.data_dir / "analytics.duckdb"
+    cursors: tuple[proxmox.TaskCursor, ...] = ()
+    if path.exists():
+        with duckdb.connect(str(path), read_only=True, config={
+            "autoinstall_known_extensions": "false", "TimeZone": "UTC",
+        }) as db:
+            if db.execute("""
+                SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'task_coverage')
+            """).fetchone()[0]:
+                rows = db.execute("""
+                    SELECT node_id, max(next_cursor)
+                    FROM task_coverage JOIN collection_results USING (source_id, run_id)
+                    JOIN collection_runs USING (run_id)
+                    WHERE collection_results.outcome = 'success' AND collection_runs.completed_at <= ?
+                        AND next_cursor IS NOT NULL AND node_id IN (SELECT unnest(?::VARCHAR[]))
+                    GROUP BY node_id HAVING min(requested_start) <= ?
+                    ORDER BY node_id
+                """, [as_of, list(context.config.proxmox.nodes), start]).fetchall()
+                cursors = tuple(proxmox.TaskCursor(node, through) for node, through in rows)
+    return proxmox.ProxmoxCollector(history=proxmox.TaskHistory(start, cursors), backups=BackupEnrichment())
 
 
 def _with_guest_history(
@@ -24,7 +54,10 @@ def _with_guest_history(
         if not any(raw.parent.parent.name == "source=proxmox" for raw in store.raw_files()):
             return collector
         _rebuild_locked(store, None, None, config=context.config, as_of=as_of)
-    oldest = history.start - timedelta(seconds=context.config.quality.max_age_seconds)
+    earliest = min(history.windows(context.config.proxmox.nodes, as_of).values(), default=history.start.timestamp())
+    oldest = datetime.fromtimestamp(earliest, UTC)
+    oldest -= timedelta(seconds=min(context.config.quality.max_age_seconds,
+                                    int((oldest - datetime.min.replace(tzinfo=UTC)).total_seconds())))
     with duckdb.connect(str(path), read_only=True, config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as db:
         records = db.execute("""
             SELECT record_id, run_id, entity_id, collected_at, observed_at, node_id, guest_kind, guest_id, state
@@ -60,7 +93,7 @@ def _failed_result(
 
 def collect(
     context: CollectionContext, *, collectors: Mapping[str, Collector] | None = None,
-    window_start: datetime | None = None, window_end: datetime | None = None,
+    window_start: datetime | None = None, window_end: datetime | None = None, backup_history: bool = False,
 ) -> tuple[CollectionResult, ...]:
     """Collect and persist in source order. Overrides can supply Proxmox history options."""
     _validate_window(window_start, window_end)
@@ -82,9 +115,11 @@ def collect(
             collector = collectors.get(name, default) if collectors is not None else default
             started_at = context.clock.now()
             source_id = f"source/{name}"
-            if isinstance(collector, proxmox.ProxmoxCollector):
-                collector = _with_guest_history(collector, context, store, started_at)
             try:
+                if backup_history and collector is default and name == proxmox.COLLECTOR and config.proxmox.backup_jobs:
+                    collector = _backup_collector(context, store, started_at)
+                if isinstance(collector, proxmox.ProxmoxCollector):
+                    collector = _with_guest_history(collector, context, store, started_at)
                 result = collector.collect(context)
                 if (result.run_id, result.source_id, result.collector) != (context.run_id, source_id, name):
                     raise ValueError("collector returned a result for another source or run")

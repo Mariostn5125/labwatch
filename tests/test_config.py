@@ -373,22 +373,13 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_config(self.config_path)
 
-    def test_cli_loads_config_before_stub_and_returns_two_on_errors(self) -> None:
-        for before in (True, False):
-            with self.subTest(before=before):
-                option = ["--config", str(ROOT / "config.example.toml")]
-                arguments = option + ["collect"] if before else ["collect"] + option
-                result = subprocess.run([sys.executable, "-m", "labwatch", *arguments],
-                                        capture_output=True, text=True, check=False, cwd=ROOT)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn("collect is not implemented yet", result.stderr)
+    def test_cli_returns_two_on_configuration_errors(self) -> None:
         for path in (FIXTURES / "invalid-config.toml", self.config_path):
             with self.subTest(path=path):
                 result = subprocess.run([sys.executable, "-m", "labwatch", "collect", "--config", str(path)],
                                         capture_output=True, text=True, check=False, cwd=ROOT)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(str(path), result.stderr)
-                self.assertNotIn("not implemented", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertNotIn("synthetic private marker", result.stderr)
         self.config_path.write_text(self.changed("threshold_percent = 85.0", "threshold_percent = 101"), encoding="utf-8")
@@ -396,7 +387,6 @@ class ConfigTest(unittest.TestCase):
                                 capture_output=True, text=True, check=False, cwd=ROOT)
         self.assertEqual(result.returncode, 2)
         self.assertIn("threshold_percent", result.stderr)
-        self.assertNotIn("not implemented", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_forecast_uses_config_before_or_after_subcommand(self) -> None:

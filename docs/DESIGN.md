@@ -2,15 +2,15 @@
 
 ## Scope and execution
 
-Target Python 3.12. One CLI provides `collect`, `check`, `forecast`, `alert`, and
-`report`, plus a planned offline `demo` command. Each invocation finishes; a systemd
-timer schedules work. There is no daemon. Run the CLI with `python3 -m labwatch`.
+Target Python 3.12. One CLI provides `collect`, `check`, `forecast`, `alert`,
+`report`, and `run`, plus a planned offline `demo` command. Systemd timers
+schedule individual invocations. Run the CLI with `python3 -m labwatch`.
 Packaging declares the installed `labwatch` command.
 
-The eventual command sequence is collect, check, forecast, alert. A separate
-weekly timer runs report. Each command accepts `--config /etc/labwatch/config.toml`;
-there will be no implicit search of the repository for deployment configuration.
-Exit statuses will be 0 for successful execution, 1 for operational or quality
+`labwatch run` executes collect, check, forecast, and alert. A separate weekly
+timer runs report. Each command requires an explicit config path such as
+`--config /etc/labwatch/config.toml`.
+Exit statuses are 0 for successful execution, 1 for operational or quality
 failure, and 2 for invalid usage/configuration. Finding and successfully delivering
 an alert is successful execution. Partial collection preserves successful results
 and records failures before returning 1.
@@ -72,6 +72,7 @@ labwatch/
   models.py           typed envelopes, observations, quality results, incidents
   collectors/
     base.py           collector protocol and injected I/O/clock contracts
+    production.py     bounded HTTP(S) and local command adapters
     proxmox.py        nodes, guests, storage, tasks, backup job inventory/results
     zfs.py            zpool output parser
     gpu.py            nvidia-smi CSV parser
@@ -82,20 +83,21 @@ labwatch/
   alerts.py           typed rules, incident grouping, cooldown and outbox
   notify.py           ntfy HTTP delivery with bounded retries
   heartbeat.py        optional success ping to an external dead-man checker
+  schedule.py         frequent pipeline entry point and heartbeat handoff
   report.py           weekly Markdown rendering
   demo.py             deterministic recorded-response replay, fake delivery
 tests/
   fixtures/           hand-written synthetic API bodies and command output
     demo/             planned multi-week recordings, replay manifest and expectations
   test_*.py           offline unittest suites
-deploy/               later systemd service/timer templates
+deploy/               systemd service/timer templates
 config.example.toml   validated synthetic schema; no working credentials
 docs/                 design and current status
 ```
 
 The package entry points, configuration, collectors, storage, checks, forecasts,
-alerts, delivery and reporting modules exist with their tests. Demo replay and
-the scheduled runner remain planned. Keep adapters separate from parsers and
+alerts, delivery, reporting and scheduled execution exist with their tests.
+Demo replay remains planned. Keep adapters separate from parsers and
 calculations so tests can inject time and transport.
 
 ## Configuration and collection
@@ -135,8 +137,8 @@ URL; any supplied URL must still validate. A token reference requires a URL and
 uses the same lazy `SecretFile` loader as other credentials. Resolve relative paths
 beside the config file. Reject credentials, fragments and query parameters in
 heartbeat URLs, as for the other HTTPS endpoints. The example explicitly sets
-`enabled = false` and supplies only a synthetic URL; no heartbeat is delivered by
-configuration loading or any current CLI command.
+`enabled = false` and supplies a synthetic URL. Only `run` can send the enabled
+heartbeat.
 
 The collector protocol is conceptually:
 
@@ -243,9 +245,10 @@ Weekly aggregation uses task completion in `[window_start, window_end)`, preserv
 guest identity and sums each artifact once even when task pages overlap.
 
 Keep mutable notification state in a separate `state.duckdb` so a rebuild cannot
-erase cooldowns. Lock the data directory during writes with `fcntl.flock` and fail
-clearly on overlap. Timers run sequential commands; transaction boundaries and
-atomic files protect readers from interrupted writes. Schema versions select
+erase cooldowns. Each stage acquires the shared nonblocking `fcntl.flock` while
+writing and fails clearly if another writer holds it. `run` calls stages in order
+and releases their locks before handing off to heartbeat delivery. Transaction
+boundaries and atomic files protect readers from interrupted writes. Schema versions select
 normalizers; unknown versions are reported, not silently coerced. No automatic
 raw retention/deletion is planned initially.
 
@@ -321,7 +324,8 @@ presence; omit the optional backup-volume rule to disable it.
 | backup_stopped_share | threshold_percent | For a configured backup job, the share of the preceding seven complete UTC days' successful backup bytes from stopped guests is strictly above the threshold |
 
 For a newly configured backup job, wait until the entire missing interval is
-covered before declaring it missing. Disabled jobs do not trigger missing rules.
+covered before declaring it missing. The interval ends at the newest fresh,
+validated task-query endpoint. Disabled jobs do not trigger missing rules.
 Unknown, stale, or ambiguous state appears in diagnostics and the weekly report;
 stale or failed collection also triggers the configured monitoring rules.
 
@@ -375,8 +379,8 @@ comes from the external token file, read only at delivery. Keep request paths,
 queries and credentials out of diagnostics and persisted state. Treat redirects as
 delivery failures.
 
-A scheduled run covers the complete collect/check/forecast/alert sequence and any
-scheduled report. Success requires all required collectors and checks to complete
+A scheduled run covers the complete collect/check/forecast/alert sequence.
+Success requires all required collectors and checks to complete
 and required notifications to be accepted. A documented insufficient-history
 forecast counts as complete. A service outage can still produce valid telemetry
 and a successful alert. Partial collection, stale required data, a crashed stage
@@ -393,9 +397,8 @@ and five minutes of grace, alert when 20 minutes have elapsed since the last
 received ping. Disabling the timer, stopping labwatch or losing the entire host
 must be visible without local execution. Heartbeat delivery returns an operational
 failure to the runner, which records it. Heartbeat code sends only the configured
-success ping and its bounded retries. Milestone 17 implements the transport.
-Milestone 19 wires it into the scheduled runner. The operator provisions the
-external checker and its notification route.
+success ping and its bounded retries. The operator provisions the external
+checker and its notification route.
 
 ## Reports, timers, and tests
 
@@ -421,13 +424,13 @@ available as of the injected clock. The report holds the shared data-directory
 lock through rendering and file publication. It reads alert delivery counts,
 with no alert or heartbeat sends.
 
-Deploy systemd oneshot units and timers after end-to-end testing: frequent
-collection/pipeline runs and weekly reporting. Use an unprivileged service account,
-external config/secret files, a writable external data directory, and the same
-lock for overlapping schedules. Grant only the local telemetry access needed;
-the Proxmox token is read-only. Keep logs free of credentials and response bodies.
-Attempt monitoring alert delivery after failed stages; send a heartbeat only
-after a successful full run. Test those paths with injected I/O before deployment.
+The systemd oneshot templates run `labwatch run` every 15 minutes (900 seconds)
+and `labwatch report` every Monday at 00:07 UTC. Both use an unprivileged service
+account, `/etc/labwatch/config.toml`, external secret files, and the same
+nonblocking writer lock in `/var/lib/labwatch`. The report replaces
+`/var/lib/labwatch/weekly.md` and runs independently of heartbeat delivery.
+Grant only the local telemetry access needed and use a read-only Proxmox token.
+Keep logs free of credentials and response bodies.
 
 All recorded responses are hand-authored synthetic recordings, never captured
 from an actual deployment. Fixtures include Proxmox JSON pages, backup inventories
@@ -518,7 +521,7 @@ Each task includes tests and must pass `./check.sh` before handoff.
 | 16 | Durable ntfy outbox and cooldown | Fake HTTP success/failure, restart, cooldown boundaries and lock contention verify retries and persisted suppression, including monitoring incidents |
 | 17 | Optional external heartbeat delivery (done) | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
 | 18 | Weekly Markdown report (done) | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
-| 19 | Complete pipeline runner and scheduled deployment templates | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
+| 19 | Complete pipeline runner and scheduled deployment templates (done) | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
 | 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces the made-up 87% pool, 36-hour stale source, failed backup and 720 GiB/55% stopped share; cooldown and repeatability checks pass without network or secrets |
 
 After task 20, the coordinator can separately validate deployment with locally

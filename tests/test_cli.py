@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class CLISmokeTest(unittest.TestCase):
     def test_cli_entry_point(self) -> None:
-        commands = ("collect", "check", "forecast", "alert", "report")
+        commands = ("collect", "check", "forecast", "alert", "report", "run")
         help_result = subprocess.run(
             [sys.executable, "-m", "labwatch", "--help"],
             capture_output=True,
@@ -38,11 +38,7 @@ class CLISmokeTest(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, 2)
-                if command in ("check", "forecast", "alert", "report"):
-                    message = f"{command} requires --config"
-                else:
-                    message = f"{command} is not implemented yet"
-                self.assertIn(message, result.stderr)
+                self.assertIn(f"{command} requires --config", result.stderr)
 
 
 class AlertCLITest(unittest.TestCase):

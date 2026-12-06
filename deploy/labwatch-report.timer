@@ -1,0 +1,11 @@
+[Unit]
+Description=Write the Labwatch report each Monday
+
+[Timer]
+OnCalendar=Mon *-*-* 00:07:00 UTC
+AccuracySec=1s
+Persistent=true
+Unit=labwatch-report.service
+
+[Install]
+WantedBy=timers.target

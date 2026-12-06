@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect and evaluate Labwatch telemetry
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=labwatch
+Group=labwatch
+ExecStart=/opt/labwatch/venv/bin/labwatch run --config /etc/labwatch/config.toml
+StateDirectory=labwatch
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/labwatch
+PrivateTmp=true

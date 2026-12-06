@@ -381,16 +381,31 @@
   720 GiB and 55% stopped case, exact UTC window bounds, and CLI error handling.
 - Verified milestone 18 with `./check.sh`. All 231 tests and syntax compilation
   passed offline. No dependencies were added.
+- Completed milestone 19. `labwatch collect` uses bounded direct HTTPS with
+  system certificate verification, supports configured plain HTTP health probes,
+  and runs local telemetry commands with a clean environment and bounded runtime
+  and output. Live collection enables task history and artifact enrichment for
+  configured backup jobs and reuses cursor evidence from successful collections.
+- `labwatch run` calls collect, check, forecast and ntfy alert delivery in order.
+  It attempts every stage after earlier failures and hands the aggregate result
+  to heartbeat delivery once after the stages release their locks. An unreadable
+  telemetry load raises a monitoring incident through the existing outbox.
+- Backup absence uses the freshest complete task-query endpoint as the end of
+  its coverage window, so the gap between collection and alert evaluation does
+  not prevent a decision for a fully covered interval.
+- Added hardened systemd templates for 15-minute pipeline runs and Monday UTC
+  reports, plus external config, data directory and heartbeat checker setup.
+  Offline tests cover stage ordering, lock contention, partial collection,
+  failed checks, failed delivery, and disabled heartbeats.
+- Verified milestone 19 with `./check.sh`. All 252 tests and syntax compilation
+  passed offline. No dependencies were added.
 
 ## Next
 
-- Implement pipeline scheduling and timers and the multi-week synthetic demo.
-  Wire heartbeat delivery into the scheduled runner in milestone 19. External
-  checker provisioning is operator work. Cursor persistence remains
-  later work. Callers provide history options and explicit bindings where
-  the task API does not expose job identity.
+- Implement the multi-week synthetic dataset and offline replay command in
+  milestone 20.
 
 ## Blocked
 
-- No blockers for milestone 18. Building and installing the console command
-  remains coordinator work.
+- No implementation blockers. Live installation and external checker
+  provisioning remain deployment work.

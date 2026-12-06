@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from fractions import Fraction
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import duckdb
 
@@ -43,7 +43,7 @@ _FAMILIES = {
 @dataclass(frozen=True)
 class AlertReason:
     rule_id: str
-    kind: AlertKind
+    kind: AlertKind | Literal["telemetry_unavailable"]
     entity: str
     observed: tuple[tuple[str, Scalar], ...]
     evidence_times: tuple[datetime, ...]
@@ -528,11 +528,7 @@ class _Evidence:
                 return job
         elif job[2] is False:
             return _diagnostic(rule, "ambiguous_job_mapping", job[0])
-        coverage_at = self.db.execute("""
-            SELECT max(coverage_end) FROM backup_jobs
-            WHERE source_id = 'source/proxmox' AND entity_id = ? AND job_id = ?
-                AND coverage_complete AND greatest(least(collected_at, observed_at), coverage_end) <= ?
-        """, [rule.entity, rule.entity, self.as_of]).fetchone()[0]
+        coverage_at = self._backup_coverage_end(rule.entity)
         if coverage_at is None:
             return _diagnostic(rule, "stale_backup_evidence", at, completed_at)
         if self._stale(coverage_at):
@@ -540,6 +536,13 @@ class _Evidence:
         if "failure" in results:
             return _reason(rule, completed_at, at, coverage_at, result="failure", task_id=task_id)
         return None
+
+    def _backup_coverage_end(self, job_id: str) -> datetime | None:
+        return self.db.execute("""
+            SELECT max(coverage_end) FROM backup_jobs
+            WHERE source_id = 'source/proxmox' AND entity_id = ? AND job_id = ?
+                AND coverage_complete AND greatest(least(collected_at, observed_at), coverage_end) <= ?
+        """, [job_id, job_id, self.as_of]).fetchone()[0]
 
     def _backup_missing(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
         job = self._latest(rule, "backup_jobs", "source/proxmox", "enabled, mapping_known")
@@ -551,11 +554,13 @@ class _Evidence:
         if mapping_known is False:
             return _diagnostic(rule, "ambiguous_job_mapping", at)
         assert rule.missing_days is not None
-        if rule.missing_days > (self.as_of - datetime.min.replace(tzinfo=UTC)).days:
+        end = self._backup_coverage_end(rule.entity)
+        if end is None or self._stale(end) or rule.missing_days > (end - datetime.min.replace(tzinfo=UTC)).days:
             return _diagnostic(rule, "incomplete_backup_coverage", at)
-        start = self.as_of - timedelta(days=rule.missing_days)
-        if not backup_coverage(self.db, "source/proxmox", rule.entity, start, self.as_of, self.as_of):
-            return _diagnostic(rule, "incomplete_backup_coverage", start, at, self.as_of)
+        # A collection's query ends before the later alert stage can evaluate it.
+        start = end - timedelta(days=rule.missing_days)
+        if not backup_coverage(self.db, "source/proxmox", rule.entity, start, end, self.as_of):
+            return _diagnostic(rule, "incomplete_backup_coverage", start, at, end)
 
         results = {result for result, in self.db.execute("""
             SELECT DISTINCT CASE WHEN coalesce(conflicting_copies, false)
@@ -569,8 +574,8 @@ class _Evidence:
         if "success" in results:
             return None
         if "unknown" in results:
-            return _diagnostic(rule, "ambiguous_backup_result", start, at, self.as_of)
-        return _reason(rule, start, at, self.as_of, successful_completions=0)
+            return _diagnostic(rule, "ambiguous_backup_result", start, at, end)
+        return _reason(rule, start, at, end, successful_completions=0)
 
     def _backup_share(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
         start, end = report_week(self.as_of)

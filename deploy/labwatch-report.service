@@ -1,0 +1,15 @@
+[Unit]
+Description=Write the Labwatch weekly report
+
+[Service]
+Type=oneshot
+User=labwatch
+Group=labwatch
+ExecStart=/opt/labwatch/venv/bin/labwatch report --config /etc/labwatch/config.toml --output /var/lib/labwatch/weekly.md
+StateDirectory=labwatch
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/labwatch
+PrivateTmp=true

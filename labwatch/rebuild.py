@@ -83,6 +83,13 @@ _TABLES = {
         AND (result <> 'pending' OR ended_at IS NULL)""",
         "(result IN ('success', 'failure') OR coalesce(conflicting_copies, false)) DESC, collected_at DESC, ",
     ),
+    "task_coverage": _Table(
+        "node_id VARCHAR, requested_start TIMESTAMPTZ, requested_end TIMESTAMPTZ, "
+        "complete BOOLEAN, next_cursor TIMESTAMPTZ?", "source_id, run_id, node_id",
+        """source_id = 'source/proxmox' AND entity_id = node_id || '/tasks'
+        AND requested_start <= requested_end AND requested_end <= collected_at
+        AND (next_cursor IS NULL OR (complete AND next_cursor = requested_end))""",
+    ),
     "backup_jobs": _Table(
         "job_id VARCHAR, node_id VARCHAR?, enabled BOOLEAN, schedule VARCHAR?, target_ids UBIGINT[], "
         "selection VARCHAR?, coverage_start TIMESTAMPTZ?, coverage_end TIMESTAMPTZ?, "
@@ -132,7 +139,8 @@ _TABLES = {
 }
 _OBSERVATIONS = {
     "node_status": "node_samples", "guest_status": "guest_samples", "pool_status": "pool_samples",
-    "task_event": "task_events", "backup_job": "backup_jobs", "backup_artifact": "backup_artifacts",
+    "task_event": "task_events", "task_coverage": "task_coverage",
+    "backup_job": "backup_jobs", "backup_artifact": "backup_artifacts",
     "gpu_samples": "gpu_samples", "service_samples": "service_samples",
 }
 
@@ -590,7 +598,9 @@ def _rebuild_locked(
                 _publish(connection, table, spec, as_of)
         _weekly(connection, window_start, window_end)
         if config is not None and as_of is not None:
-            quality.finish(connection, config, as_of, tuple(_OBSERVATIONS.values()))
+            quality.finish(connection, config, as_of, tuple(
+                table for table in _OBSERVATIONS.values() if table != "task_coverage"
+            ))
             _remember_monitoring_expectations(connection, config, as_of)
         connection.commit()
     return path

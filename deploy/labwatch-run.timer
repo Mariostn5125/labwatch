@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Labwatch every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00 UTC
+AccuracySec=1s
+Persistent=true
+Unit=labwatch-run.service
+
+[Install]
+WantedBy=timers.target

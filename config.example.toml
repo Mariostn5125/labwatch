@@ -1,6 +1,7 @@
 # Synthetic deployment template. Copy outside this repository before editing.
-# Load with --config; secret files are read only when an operation needs them.
+# Deploy as /etc/labwatch/config.toml. Secret files are read on demand.
 [runtime]
+# If changed, update the data paths and collection cadence in deploy/ as well.
 data_dir = "/var/lib/labwatch"
 collection_interval_seconds = 900
 http_timeout_seconds = 10
