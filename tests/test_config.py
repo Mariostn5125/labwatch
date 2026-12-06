@@ -61,7 +61,9 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(config.runtime.collection_interval_seconds, 900)
                 self.assertEqual(config.proxmox.nodes, ("sample-node",))
                 self.assertEqual(config.services[0].expected_status, 200)
-                self.assertEqual({rule.kind for rule in config.alerts}, set(AlertKind))
+                self.assertEqual({rule.kind for rule in config.alerts}, set(AlertKind) - {
+                    AlertKind.RESTORE_TEST_FAILED, AlertKind.RESTORE_TEST_STALE,
+                })
                 self.assertEqual(config.alerts[0].threshold_percent, 85.0)
                 self.assertEqual(config.alerts[1].within_days, 14)
                 self.assertEqual(config.alerts[3].missing_days, 2)

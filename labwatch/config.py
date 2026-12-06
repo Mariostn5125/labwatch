@@ -1,6 +1,6 @@
 """Strict TOML configuration and lazy external secrets, using only the stdlib.
 
-All sections are required except heartbeat (disabled when absent). Authorization
+Heartbeat, report settings and backup reports are optional. Authorization
 files for ntfy and heartbeat are optional; each alert kind selects its required
 parameter. Lists may be empty. Relative file/directory
 paths are relative to the config file, never to the invoking working directory.
@@ -104,6 +104,14 @@ class ServiceConfig:
 
 
 @dataclass(frozen=True)
+class BackupReportConfig:
+    id: str
+    url: str
+    max_age_hours: int = 192
+    ca_file: Path | None = None
+
+
+@dataclass(frozen=True)
 class QualityConfig:
     max_age_seconds: int
     max_gap_seconds: int
@@ -147,6 +155,8 @@ class AlertKind(StrEnum):
     DATA_STALE = "data_stale"
     COLLECTION_FAILED = "collection_failed"
     BACKUP_STOPPED_SHARE = "backup_stopped_share"
+    RESTORE_TEST_FAILED = "restore_test_failed"
+    RESTORE_TEST_STALE = "restore_test_stale"
 
 
 @dataclass(frozen=True)
@@ -175,6 +185,7 @@ class Config:
     alerts: tuple[AlertConfig, ...]
     heartbeat: HeartbeatConfig = HeartbeatConfig()
     report: ReportConfig = ReportConfig()
+    backup_reports: tuple[BackupReportConfig, ...] = ()
 
 
 class _Table:
@@ -294,9 +305,17 @@ def _records(value: object, location: str) -> list[object]:
     return value
 
 
-def _unique_ids(records: tuple[ServiceConfig, ...] | tuple[AlertConfig, ...], location: str) -> None:
+def _unique_ids(records: tuple[ServiceConfig | AlertConfig | BackupReportConfig, ...], location: str) -> None:
     if len({record.id for record in records}) != len(records):
         raise ConfigError(f"{location}: duplicate IDs")
+
+
+def _http_endpoint(table: _Table, base_dir: Path) -> tuple[str, Path | None]:
+    url = table.url("url", https=False)
+    ca_file = table.path("ca_file", base_dir) if "ca_file" in table.values else None
+    if ca_file is not None and urlsplit(url).scheme != "https":
+        raise ConfigError(f"{table.location}.ca_file: requires an HTTPS URL")
+    return url, ca_file
 
 
 def _service(value: object, index: int, base_dir: Path) -> ServiceConfig:
@@ -304,11 +323,15 @@ def _service(value: object, index: int, base_dir: Path) -> ServiceConfig:
     status = table.positive("expected_status")
     if not 100 <= status <= 599:
         raise ConfigError(f"{table.location}.expected_status: expected an HTTP status from 100 to 599")
-    url = table.url("url", https=False)
-    ca_file = table.path("ca_file", base_dir) if "ca_file" in table.values else None
-    if ca_file is not None and urlsplit(url).scheme != "https":
-        raise ConfigError(f"{table.location}.ca_file: requires an HTTPS URL")
+    url, ca_file = _http_endpoint(table, base_dir)
     return ServiceConfig(table.identifier("id"), url, status, ca_file)
+
+
+def _backup_report(value: object, index: int, base_dir: Path) -> BackupReportConfig:
+    table = _Table(value, f"backup_reports[{index}]", ("id", "url"), ("ca_file", "max_age_hours"))
+    url, ca_file = _http_endpoint(table, base_dir)
+    age = table.positive("max_age_hours") if "max_age_hours" in table.values else 192
+    return BackupReportConfig(table.identifier("id"), url, age, ca_file)
 
 
 def _heartbeat(value: object, base_dir: Path) -> HeartbeatConfig:
@@ -372,10 +395,11 @@ def _validate_references(config: Config) -> None:
     pools = set(proxmox.storage_pools) | {f"zfs/{pool}" for pool in config.zfs.pools}
     # Source IDs describe configured collectors, never dynamically discovered data.
     sources = {"source/proxmox"}
+    report_ids = {report.id for report in config.backup_reports}
     monitored_entities = (
         set(proxmox.nodes) | set(proxmox.expected_running_guests)
         | set(proxmox.storage_pools) | set(proxmox.backup_jobs)
-        | {service.id for service in config.services}
+        | {service.id for service in config.services} | report_ids
     )
     if config.zfs.enabled:
         sources.add("source/zfs")
@@ -384,6 +408,8 @@ def _validate_references(config: Config) -> None:
         sources.add("source/gpu")
     if config.services:
         sources.add("source/http")
+    if report_ids:
+        sources.add("source/reports")
     entities_by_kind = {
         AlertKind.POOL_USAGE: pools,
         AlertKind.POOL_FULL_WITHIN: pools,
@@ -394,6 +420,8 @@ def _validate_references(config: Config) -> None:
         AlertKind.DATA_STALE: sources | monitored_entities,
         AlertKind.COLLECTION_FAILED: sources,
         AlertKind.BACKUP_STOPPED_SHARE: set(proxmox.backup_jobs),
+        AlertKind.RESTORE_TEST_FAILED: report_ids,
+        AlertKind.RESTORE_TEST_STALE: report_ids,
     }
     for index, alert in enumerate(config.alerts):
         if alert.entity not in entities_by_kind[alert.kind]:
@@ -411,7 +439,7 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"cannot read valid TOML configuration: {path}") from None
     root = _Table(document, "config", (
         "runtime", "proxmox", "zfs", "gpu", "services", "quality", "forecast", "ntfy", "alerts",
-    ), ("heartbeat", "report"))
+    ), ("heartbeat", "report", "backup_reports"))
     runtime = _Table(root.values["runtime"], "runtime", (
         "data_dir", "collection_interval_seconds", "http_timeout_seconds", "max_attempts",
     ))
@@ -461,12 +489,17 @@ def load_config(path: str | Path) -> Config:
         heartbeat=_heartbeat(root.values["heartbeat"], path.parent) if "heartbeat" in root.values else HeartbeatConfig(),
         report=ReportConfig(report.positive("backup_savings_max_rows"))
         if "backup_savings_max_rows" in report.values else ReportConfig(),
+        backup_reports=tuple(
+            _backup_report(value, index, path.parent)
+            for index, value in enumerate(_records(root.values.get("backup_reports", []), "backup_reports"))
+        ),
     )
     if config.forecast.minimum_days > config.forecast.window_days:
         raise ConfigError("forecast.minimum_days: must not exceed window_days")
     if config.forecast.minimum_samples > config.forecast.window_days:
         raise ConfigError("forecast.minimum_samples: must not exceed window_days (one point per day)")
     _unique_ids(config.services, "services")
+    _unique_ids(config.backup_reports, "backup_reports")
     _unique_ids(config.alerts, "alerts")
     _validate_references(config)
     return config

@@ -27,6 +27,7 @@ _FAMILY_DETAILS = {
     ProblemFamily.STORAGE_CAPACITY: ("Storage capacity", 3),
     ProblemFamily.BACKUP_EXECUTION: ("Backup execution", 4),
     ProblemFamily.BACKUP_VOLUME: ("Backup volume", 2),
+    ProblemFamily.RESTORE_TEST: ("Restore test", 4),
     ProblemFamily.GUEST_AVAILABILITY: ("Guest availability", 4),
     ProblemFamily.SERVICE_AVAILABILITY: ("Service availability", 4),
     ProblemFamily.MONITORING: ("Monitoring", 4),

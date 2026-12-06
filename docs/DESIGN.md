@@ -78,6 +78,7 @@ labwatch/
     zfs.py            zpool output parser
     gpu.py            nvidia-smi CSV parser
     http.py           configured service health probes
+    reports.py        external backup report collection and schema validation
   store.py            append-only raw Parquet, DuckDB rebuilds, state transactions
   quality.py          per-load freshness, gaps, range and consistency rules
   forecast.py         daily points, linear fit, confidence diagnostics
@@ -111,7 +112,7 @@ Validate configuration before opening a network connection or writing data;
 reject unknown rule kinds, duplicate IDs, missing fields, invalid intervals,
 percentages outside 0–100, and malformed URLs. Require verified HTTPS for the
 Proxmox API. Ntfy and heartbeat also require verified HTTPS by default. Service
-probes may explicitly use HTTP. Production HTTP clients connect directly
+probes and backup report endpoints may use HTTP. Production HTTP clients connect directly
 without following redirects. Bound response sizes, command runtime, HTTP
 attempts, and connection timeouts.
 
@@ -124,7 +125,7 @@ those ranges are rejected for HTTP. For example, `[ntfy].base_url` can use
 cleartext on the LAN. Both delivery clients use the response status to
 determine the delivery outcome and discard the response body.
 
-Proxmox and individual HTTPS probes accept an optional `ca_file` with a PEM
+Proxmox, individual HTTPS probes and HTTPS report endpoints accept an optional `ca_file` with a PEM
 trust bundle or self-signed server certificate. `ca_file` requires HTTPS.
 Resolve relative paths beside the config file. The transport uses that file to
 build the SSL context for the request, with certificate and hostname
@@ -139,13 +140,19 @@ guest targets must occur in `expected_running_guests`. Local ZFS pools have IDs
 
 Monitoring source IDs are `source/proxmox` (the required Proxmox configuration),
 `source/zfs` and `source/gpu` (only when those collectors are enabled), and
-`source/http` (only when at least one service is configured). `collection_failed`
+`source/http` and `source/reports` (only when a service or backup report,
+respectively, is configured). `collection_failed`
 accepts only these source IDs. `data_stale` also accepts configured node IDs,
 expected-running guest IDs, Proxmox pool IDs, enabled local ZFS pool IDs, backup
-job IDs and service IDs. Source-wide rules cover discovered entities such as GPUs
+job IDs, service IDs and backup report IDs. Source-wide rules cover discovered entities such as GPUs
 without needing individual hardware IDs in config. Invalid or disabled-source
-references are rejected at load time. Use distinct IDs for nodes, jobs and services
+references are rejected at load time. Use distinct IDs for nodes, jobs, services and reports
 so an individual monitoring target has unambiguous ownership.
+
+Each optional `[[backup_reports]]` entry sets a unique `id`, a `url` with the
+same HTTP(S) validation as a service probe, and optionally `ca_file` and a
+positive integer `max_age_hours` (default 192, or eight days). With zero entries
+the reports source has no expected collections, alerts or weekly section.
 
 `[heartbeat]` is optional and defaults to disabled when absent. If present it
 requires boolean `enabled` and accepts `url`, `token_file`, and `allow_private_http`.
@@ -231,6 +238,14 @@ Collectors cover:
   status, elapsed milliseconds, and timeout/TLS/connection errors. Do not store
   arbitrary response bodies. An explicit failed probe is an observation of down;
   no recent probe is unknown.
+- Reports: issue one unauthenticated GET per configured endpoint with the runtime
+  HTTP timeout and a 64 KiB response limit. Store the response in a sanitized
+  raw envelope. Accept only complete `homelab.backup.report/1` objects with
+  `restore-test` or `offsite` jobs, UTC `Z` start and finish timestamps, a boolean
+  `ok`, and typed guest or repository results. Result status is `ok`, `failed`,
+  or `stale`. Error text is nullable and limited to 200 characters on one line.
+  Malformed reports are invalid. Non-200 HTTP responses, timeouts, and
+  connection failures leave the report unavailable with a typed collection error.
 
 ## Data model and storage
 
@@ -261,6 +276,8 @@ collectors and completed parts so a crash or partial run remains visible.
 | backup_jobs | source_id, job_id, collected_at, enabled, schedule, target_ids, coverage_start, coverage_end | Expected backup inventory and task-query coverage |
 | gpu_samples | source_id, gpu_id, collected_at, utilization_percent, memory_used_bytes, memory_total_bytes, temperature_c, power_w | Nullable unsupported metrics |
 | service_samples | service_id, collected_at, status_code, latency_ms, healthy, error_code | Health probe evidence, including observed failures |
+| backup_report_runs | record_id, report_id, job, host, started_at, finished_at, ok, ok_count, failed_count, stale_count, collected_at | One row per valid fetched report, preserving both execution and collection times |
+| backup_report_results | record_id, result_index, guest, archive_id, archive_age_hours, restore_seconds, result, error | Guest or repository results linked to their report by raw record ID |
 | quality_results | run_id, entity_id, rule, severity, observed_at, detail | Freshness, missing intervals and invalid values |
 | forecasts | pool_id, as_of, window_start, daily_rate_bytes, full_at, confidence, r_squared, residual_std_bytes, sample_count, reason | Explainable derived estimate |
 | weekly_backup_volume | window_start, window_end, job_id, guest_id, size_basis, total_bytes, stopped_bytes, known_size_count, unknown_size_count, unknown_state_count, unknown_state_bytes, coverage_complete | Rebuildable aggregation of successful completed guest artifacts, used by report and share rule |
@@ -318,6 +335,8 @@ that grace period. A source-wide sample is complete only when all expected strea
 and configured entities are covered: one healthy entity cannot mask another's
 missing data. Backup-job freshness concerns inventory/task-query coverage, not the
 time of the last successful weekly execution (`backup_missing` covers that).
+Backup report telemetry freshness uses the last valid fetch. Restore-test
+freshness uses the producer's completion timestamp.
 
 For `collection_failed`, a partial or failed source result increments the source's
 consecutive-failure count; a complete valid result resets it. Counters survive
@@ -354,8 +373,7 @@ and fitted rate in reports. This method does not promise a statistical date rang
 
 Rules are TOML `[[alerts]]` entries with unique `id`, enumerated `kind`, an exact
 configured `entity`, `cooldown_seconds`, and the kind-specific parameter below.
-See all nine example rules in `config.example.toml`. Each rule is enabled by its
-presence; omit the optional backup-volume rule to disable it.
+See examples in `config.example.toml`. Each rule is enabled by its presence.
 
 | Kind | Parameter | Trigger on valid evidence |
 | --- | --- | --- |
@@ -368,6 +386,15 @@ presence; omit the optional backup-volume rule to disable it.
 | data_stale | max_age_seconds | Entity or source has no valid sample within the positive maximum age; age strictly greater than the limit triggers |
 | collection_failed | consecutive_failures | Configured source has at least this positive count of consecutive partial/failed collection runs |
 | backup_stopped_share | threshold_percent | For a configured backup job, the share of the preceding seven complete UTC days' successful backup bytes from stopped guests is strictly above the threshold |
+| restore_test_failed | none | The latest valid report for the configured report ID has `ok = false` or at least one `failed` or `stale` result |
+| restore_test_stale | none | No valid report for the configured report ID finished within its `max_age_hours` |
+
+Select the latest valid report by `finished_at`, breaking ties by collection time
+and raw record ID. A failed fetch leaves earlier valid reports usable within their
+age limit. For an endpoint with no valid report, start the stale rule's grace
+period at the persisted first expectation and trigger when it exceeds
+`max_age_hours`. Failure messages include a bounded list of failing guests and
+their short errors, with control characters stripped.
 
 For a newly configured backup job, wait until the entire missing interval is
 covered before declaring it missing. The interval ends at the newest fresh,
@@ -385,8 +412,9 @@ monitoring rules remain independent. Failure alerts still cover failed backups.
 This volume threshold does not automatically disable or remove any backup job.
 
 Evaluate rules into incidents, then group by canonical entity and problem family:
-storage capacity, backup execution, backup volume, guest availability, service
-availability, or monitoring.
+storage capacity, backup execution, backup volume, restore test, guest
+availability, service availability, or monitoring. Restore-test alerts group by
+configured report ID.
 Thus a high pool percentage and a near fill date produce one message with both
 reasons; failed and overdue backups for one job also group together. Independent
 entities remain separate. Rule IDs, observed values and evidence times accompany
@@ -460,6 +488,10 @@ failed-task partial volume; label an incomplete share as unknown rather than zer
 Show bytes and GiB (2^30 bytes), with an explicit size basis and UTC window.
 Empty periods render an explicit no-data section. Sort output stably
 and inject the clock for exact fixture comparisons.
+
+The Restore tests section shows the latest run that finished in the reporting
+window for each configured report, including its `ok` flag and per-guest results.
+Endpoints without a valid run in that window show `no valid report in window`.
 
 The Backup savings section ranks guests whose successful backup artifacts all
 show a stopped state, ordered by recorded bytes descending and numeric guest ID

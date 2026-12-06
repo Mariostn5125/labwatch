@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import duckdb
 
-from labwatch.collectors import gpu, http, proxmox, zfs
+from labwatch.collectors import gpu, http, proxmox, reports, zfs
 from labwatch.collectors.base import CollectionContext, Collector, IOFailure
 from labwatch.collectors.proxmox_backups import BackupEnrichment
 from labwatch.models import CollectionError, CollectionOutcome, CollectionResult, ErrorCode, Observation, ParseStatus
@@ -106,6 +106,8 @@ def collect(
         enabled[gpu.COLLECTOR] = gpu.GPUCollector()
     if config.services:
         enabled[http.COLLECTOR] = http.HTTPCollector()
+    if config.backup_reports:
+        enabled[reports.COLLECTOR] = reports.ReportsCollector()
 
     store = RawStore(config.runtime.data_dir)
     results = []

@@ -74,6 +74,8 @@ class DemoReplayTest(unittest.TestCase):
 
     def test_report_contains_the_reference_incidents_and_figures(self) -> None:
         report = (self.first / "report.md").read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("## Restore tests", report)
+        self.assertFalse(any("source/reports" in line for line in report))
         expected = self.manifest["expected"]
         pool = next(line for line in report if line.startswith(f"| {expected['pool_id']} |"))
         self.assertIn(f"| {expected['pool_percent']:.2f}% |", pool)

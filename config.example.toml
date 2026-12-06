@@ -38,6 +38,13 @@ expected_status = 200
 # For an HTTPS probe with a private CA, optionally set its PEM trust file.
 # ca_file = "trust/example-service-ca.pem"
 
+# Optional read-only backup report endpoint. Omit all entries to disable collection.
+# [[backup_reports]]
+# id = "sample-restore"
+# url = "http://192.0.2.20:8790/restore-test.json"
+# max_age_hours = 192
+# ca_file = "trust/example-report-ca.pem"  # Optional for HTTPS only.
+
 [quality]
 max_age_seconds = 1800
 max_gap_seconds = 1800
@@ -112,8 +119,8 @@ cooldown_seconds = 3600
 [[alerts]]
 id = "telemetry-stale"
 kind = "data_stale"
-# Source IDs: source/proxmox, source/zfs, source/gpu, source/http (when enabled).
-# This kind also accepts a configured node, guest, pool, backup job, or service ID.
+# Source IDs: source/proxmox, source/zfs, source/gpu, source/http, source/reports (when enabled).
+# This kind also accepts a configured node, guest, pool, backup job, service, or backup report ID.
 entity = "source/proxmox"
 max_age_seconds = 1800
 cooldown_seconds = 3600
@@ -121,6 +128,7 @@ cooldown_seconds = 3600
 [[alerts]]
 id = "collection-failures"
 kind = "collection_failed"
+# Uses the same source IDs as data_stale, including source/reports when configured.
 entity = "source/proxmox"
 consecutive_failures = 3
 cooldown_seconds = 3600
@@ -132,3 +140,16 @@ kind = "backup_stopped_share"
 entity = "sample-backup"
 threshold_percent = 60.0
 cooldown_seconds = 604800
+
+# Optional alerts for the backup report endpoint above.
+# [[alerts]]
+# id = "restore-failure"
+# kind = "restore_test_failed"
+# entity = "sample-restore"
+# cooldown_seconds = 86400
+
+# [[alerts]]
+# id = "restore-overdue"
+# kind = "restore_test_stale"
+# entity = "sample-restore"
+# cooldown_seconds = 86400

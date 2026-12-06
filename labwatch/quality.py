@@ -55,6 +55,8 @@ def enabled_collectors(config: Config) -> set[str]:
         names.add("gpu")
     if config.services:
         names.add("http")
+    if config.backup_reports:
+        names.add("reports")
     return names
 
 
@@ -67,6 +69,7 @@ def _expected_entities(config: Config) -> list[tuple[str, str, str]]:
         ("backup_jobs", "source/proxmox", config.proxmox.backup_jobs),
         ("pool_samples", "source/zfs", zfs_pools),
         ("service_samples", "source/http", (service.id for service in config.services)),
+        ("backup_report_runs", "source/reports", (report.id for report in config.backup_reports)),
     )
     return [(table, source, entity) for table, source, entities in streams for entity in entities]
 

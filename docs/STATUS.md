@@ -455,10 +455,20 @@
   including secret exclusion and the unchanged demo figures (720 GiB weekly,
   55% stopped share, 396 GiB potential savings). No dependencies were added.
 
+- Added optional external backup reports with bounded HTTP(S) collection,
+  strict schema validation, and rebuildable run and guest result tables.
+  Configured restore-test failure and freshness rules use the ntfy outbox
+  and cooldown. Weekly reports show the latest run for each configured
+  endpoint or explicitly show that the window has no valid report.
+- Added synthetic tests for disabled collection, valid and malformed payloads,
+  endpoint failures, startup grace, age limits, notification grouping and
+  sanitization, and weekly output. The demo remains unchanged.
+
 ## Next
 
 - The coordinator can install the package and provision the deployment and
   external heartbeat checker.
+- Configure the report endpoints and corresponding alert rules during deployment.
 
 ## Blocked
 

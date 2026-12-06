@@ -1,6 +1,6 @@
 """Rebuild DuckDB telemetry and weekly volume from immutable raw evidence."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,7 +15,7 @@ import warnings
 import duckdb
 
 from labwatch import quality
-from labwatch.collectors import gpu, proxmox, zfs
+from labwatch.collectors import gpu, proxmox, reports, zfs
 from labwatch.config import Config
 from labwatch.models import ErrorCode, Observation, ParseStatus, RawEnvelope, require_utc
 from labwatch.store import METADATA_SCHEMA_VERSION, RawStore, _sync_directory, _temporary_path
@@ -137,6 +137,14 @@ _TABLES = {
         AND ((healthy AND status_code = expected_status AND error_code IS NULL)
              OR (NOT healthy AND error_code IS NOT NULL))""",
     ),
+    "backup_report_runs": _Table(
+        "report_id VARCHAR, job VARCHAR, host TEXT, started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ, "
+        "ok BOOLEAN, ok_count UBIGINT, failed_count UBIGINT, stale_count UBIGINT", "record_id",
+    ),
+    "backup_report_results": _Table(
+        "result_index UBIGINT, guest TEXT, archive_id TEXT?, archive_age_hours DOUBLE?, "
+        "restore_seconds DOUBLE?, result VARCHAR, error TEXT?", "record_id, result_index",
+    ),
 }
 _OBSERVATIONS = {
     "node_status": "node_samples", "guest_status": "guest_samples", "pool_status": "pool_samples",
@@ -144,11 +152,12 @@ _OBSERVATIONS = {
     "backup_job": "backup_jobs", "backup_artifact": "backup_artifacts",
     "gpu_samples": "gpu_samples", "service_samples": "service_samples",
 }
+_EVIDENCE_TABLES = {*_OBSERVATIONS.values(), "backup_report_runs", "backup_report_results"}
 
 
 def _columns(table: str) -> list[tuple[str, str]]:
     fields = _TABLES[table].fields
-    if table in _OBSERVATIONS.values():
+    if table in _EVIDENCE_TABLES:
         fields = f"{_SAMPLE_FIELDS}, {fields}"
     return [tuple(field.split()) for field in fields.split(", ")]
 
@@ -159,6 +168,8 @@ def _typed(value: Any, dtype: str) -> Any:
         return None if value is None else _typed(value, dtype[:-1])
     match dtype:
         case "VARCHAR" if isinstance(value, str) and value.strip() and value.isprintable():
+            return value
+        case "TEXT" if isinstance(value, str):
             return value
         case "TIMESTAMPTZ" if isinstance(value, (str, datetime)):
             value = datetime.fromisoformat(value) if isinstance(value, str) else value
@@ -343,6 +354,9 @@ def _source_rows(
 ) -> dict[str, list[dict[str, Any]]]:
     rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
     evidence = {row.record_id: row for row in records if row.schema_version == 1}
+    for raw in evidence.values():
+        if raw.source_id == reports.SOURCE_ID and raw.collector == reports.COLLECTOR:
+            _report_rows(rows, raw)
     metadata = [row for row in records if row.schema_version == METADATA_SCHEMA_VERSION
                 and row.parse_status == ParseStatus.PARSED]
     for raw in metadata:
@@ -391,6 +405,31 @@ def _source_rows(
     return rows
 
 
+def _report_rows(rows: dict[str, list[dict[str, Any]]], raw: RawEnvelope) -> None:
+    if raw.parse_status != ParseStatus.PARSED or raw.payload is None or raw.entity_id is None:
+        return
+    try:
+        report = reports.parse_report(raw.payload)
+    except ValueError:
+        return
+    identity = {
+        "record_id": raw.record_id, "run_id": raw.run_id, "source_id": raw.source_id,
+        "entity_id": raw.entity_id, "collected_at": raw.collected_at,
+    }
+    counts = Counter(item.result for item in report.results)
+    rows["backup_report_runs"].append({
+        **identity, "report_id": raw.entity_id, "job": report.job, "host": report.host,
+        "started_at": report.started_at, "finished_at": report.finished_at, "ok": report.ok,
+        "ok_count": counts["ok"], "failed_count": counts["failed"], "stale_count": counts["stale"],
+    })
+    for index, item in enumerate(report.results):
+        rows["backup_report_results"].append({
+            **identity, "observed_at": report.finished_at, "result_index": index, "guest": item.guest,
+            "archive_id": item.archive_id, "archive_age_hours": item.archive_age_hours,
+            "restore_seconds": item.restore_seconds, "result": item.result, "error": item.error,
+        })
+
+
 def _build_runs(connection: duckdb.DuckDBPyConnection, store: RawStore) -> None:
     # Manifests keep an interrupted run visible even if it published no Parquet.
     connection.execute("""
@@ -426,7 +465,7 @@ def _build_runs(connection: duckdb.DuckDBPyConnection, store: RawStore) -> None:
 def _publish(
     connection: duckdb.DuckDBPyConnection, table: str, spec: _Table, as_of: datetime | None = None,
 ) -> None:
-    if table in _OBSERVATIONS.values():
+    if table in _EVIDENCE_TABLES:
         entity, timestamp = "entity_id", "collected_at"
     elif table == "collection_results":
         entity, timestamp = "source_id", "completed_at"
@@ -686,7 +725,7 @@ def _rebuild_locked(
         if config is not None and as_of is not None:
             quality.finish(connection, config, as_of, tuple(
                 table for table in _OBSERVATIONS.values() if table != "task_coverage"
-            ))
+            ) + ("backup_report_runs",))
             _remember_monitoring_expectations(
                 connection, config, as_of, store.data_dir / MONITORING_EXPECTATIONS_FILE,
                 analytics_existed=analytics_existed,

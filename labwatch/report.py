@@ -12,6 +12,7 @@ import duckdb
 
 from labwatch import alerts, forecast, quality
 from labwatch.collectors.base import Clock
+from labwatch.collectors.reports import display_text
 from labwatch.config import Config
 from labwatch.models import Scalar, require_utc
 from labwatch.rebuild import MONITORING_EXPECTATIONS_FILE, _OBSERVATIONS, _rebuild_locked
@@ -71,6 +72,7 @@ def _summary(db: duckdb.DuckDBPyConnection, start: datetime, end: datetime) -> l
     ] + [
         ("task_events", "coalesce(ended_at, started_at)"),
         ("backup_artifacts", "coalesce(task_ended_at, task_started_at)"),
+        ("backup_report_runs", "finished_at"),
     ]
     queries = " UNION ALL ".join(
         f"SELECT 1 FROM {table} WHERE {at} >= $start AND {at} < $end" for table, at in evidence
@@ -411,6 +413,39 @@ def _backup_savings(
     return lines
 
 
+def _restore_tests(
+    db: duckdb.DuckDBPyConnection, config: Config, start: datetime, end: datetime, as_of: datetime,
+) -> list[str]:
+    if not config.backup_reports:
+        return []
+    lines = ["## Restore tests", ""]
+    for report in sorted(config.backup_reports, key=lambda report: report.id):
+        lines.extend([f"### {report.id}", ""])
+        latest = db.execute("""
+            SELECT record_id, finished_at, ok, job, host
+            FROM backup_report_runs
+            WHERE report_id = ? AND finished_at >= ? AND finished_at < ? AND collected_at <= ?
+            ORDER BY finished_at DESC, collected_at DESC, record_id DESC
+            LIMIT 1
+        """, [report.id, start, end, as_of]).fetchone()
+        if latest is None:
+            lines.extend(["no valid report in window", ""])
+            continue
+        record_id, finished_at, ok, job, host = latest
+        lines.extend(_table(("Last run (UTC)", "OK", "Job", "Host"),
+                            [(_time(finished_at), str(ok).lower(), job, display_text(host))], ""))
+        results = db.execute("""
+            SELECT guest, result, archive_id, archive_age_hours, restore_seconds, error
+            FROM backup_report_results WHERE record_id = ? ORDER BY result_index
+        """, [record_id]).fetchall()
+        lines.extend(_table(("Guest", "Result", "Archive", "Archive age (hours)", "Restore (seconds)", "Error"), (
+            (display_text(guest), result, display_text(archive_id) if archive_id is not None else "—",
+             _number(age), _number(seconds), display_text(error or "") or "—")
+            for guest, result, archive_id, age, seconds, error in results
+        ), "No guest results recorded."))
+    return lines
+
+
 def _availability(db: duckdb.DuckDBPyConnection, config: Config, start: datetime, end: datetime) -> list[str]:
     guests = {entity: (running, stopped, paused) for entity, running, stopped, paused in db.execute("""
         SELECT entity_id, count(*) FILTER (WHERE state = 'running'),
@@ -556,6 +591,7 @@ def run(config: Config, *, clock: Clock, output: Path | None = None) -> str:
                 *_pools(db, config, forecasts, start, end),
                 *_backups(db, config, start, end, as_of),
                 *_backup_savings(db, start, end, config.report.backup_savings_max_rows),
+                *_restore_tests(db, config, start, end, as_of),
                 *_availability(db, config, start, end),
                 *_gpu(db, config, start, end),
                 *_quality_and_incidents(evaluation, start, end, as_of),

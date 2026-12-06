@@ -11,6 +11,7 @@ from typing import Literal, NamedTuple
 import duckdb
 
 from labwatch.collectors.base import Clock
+from labwatch.collectors.reports import SOURCE_ID as REPORT_SOURCE, display_text
 from labwatch.config import AlertConfig, AlertKind, Config
 from labwatch.forecast import Forecast, ForecastSummary
 from labwatch.models import Scalar, require_utc
@@ -23,6 +24,7 @@ class ProblemFamily(StrEnum):
     STORAGE_CAPACITY = "storage_capacity"
     BACKUP_EXECUTION = "backup_execution"
     BACKUP_VOLUME = "backup_volume"
+    RESTORE_TEST = "restore_test"
     GUEST_AVAILABILITY = "guest_availability"
     SERVICE_AVAILABILITY = "service_availability"
     MONITORING = "monitoring"
@@ -34,6 +36,8 @@ _FAMILIES = {
     AlertKind.BACKUP_FAILED: ProblemFamily.BACKUP_EXECUTION,
     AlertKind.BACKUP_MISSING: ProblemFamily.BACKUP_EXECUTION,
     AlertKind.BACKUP_STOPPED_SHARE: ProblemFamily.BACKUP_VOLUME,
+    AlertKind.RESTORE_TEST_FAILED: ProblemFamily.RESTORE_TEST,
+    AlertKind.RESTORE_TEST_STALE: ProblemFamily.RESTORE_TEST,
     AlertKind.GUEST_STOPPED: ProblemFamily.GUEST_AVAILABILITY,
     AlertKind.SERVICE_DOWN: ProblemFamily.SERVICE_AVAILABILITY,
     AlertKind.DATA_STALE: ProblemFamily.MONITORING,
@@ -251,6 +255,7 @@ _SOURCE_STREAMS = {
     "source/zfs": ("pool_samples",),
     "source/gpu": ("gpu_samples",),
     "source/http": ("service_samples",),
+    REPORT_SOURCE: ("backup_report_runs",),
 }
 
 
@@ -378,6 +383,25 @@ class _MonitoringSource:
                        consecutive_failures=rule.consecutive_failures)
 
 
+def _first_expected_times(
+    db: duckdb.DuckDBPyConnection, sources: list[str],
+) -> dict[str, dict[str, datetime]]:
+    first_expected: dict[str, dict[str, datetime]] = defaultdict(dict)
+    # Older quality snapshots may predate the expectation table.
+    if db.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_catalog = current_database() AND table_name = 'monitoring_expectations'
+        )
+    """).fetchone()[0]:
+        for source, entity, at in db.execute("""
+            SELECT source_id, entity_id, first_expected_at FROM monitoring_expectations
+            WHERE source_id IN (SELECT unnest(?::VARCHAR[]))
+        """, [sources]).fetchall():
+            first_expected[source][entity] = at
+    return first_expected
+
+
 def _monitoring_reasons(
     db: duckdb.DuckDBPyConnection, config: Config, as_of: datetime,
 ) -> dict[str, tuple[str, AlertReason]]:
@@ -395,19 +419,7 @@ def _monitoring_reasons(
             rules[next(iter(owners[rule.entity]))].append(rule)
     if not rules:
         return {}
-    first_expected: dict[str, dict[str, datetime]] = defaultdict(dict)
-    # Older quality snapshots may predate the expectation table.
-    if db.execute("""
-        SELECT EXISTS (
-            SELECT 1 FROM information_schema.tables
-            WHERE table_catalog = current_database() AND table_name = 'monitoring_expectations'
-        )
-    """).fetchone()[0]:
-        for source, entity, at in db.execute("""
-            SELECT source_id, entity_id, first_expected_at FROM monitoring_expectations
-            WHERE source_id IN (SELECT unnest(?::VARCHAR[]))
-        """, [sorted(rules)]).fetchall():
-            first_expected[source][entity] = at
+    first_expected = _first_expected_times(db, sorted(rules))
     proxmox_markers = {"source/proxmox/backup-jobs"} | {
         f"{node}/{endpoint}" for node in config.proxmox.nodes for endpoint in ("qemu", "lxc", "storage", "tasks")
     }
@@ -431,6 +443,9 @@ class _Evidence:
         self.config = config
         self.as_of = as_of
         self.forecasts = None if forecasts is None else {item.forecast.pool_id: item.forecast for item in forecasts}
+        self.report_age_hours = {report.id: report.max_age_hours for report in config.backup_reports}
+        self.reports_expected = (_first_expected_times(db, [REPORT_SOURCE])[REPORT_SOURCE]
+                                 if self.report_age_hours else {})
 
     def _stale(self, at: datetime) -> bool:
         return (self.as_of - at).total_seconds() > self.config.quality.max_age_seconds
@@ -592,6 +607,50 @@ class _Evidence:
                            stopped_bytes=volume.stopped_bytes, total_bytes=volume.total_bytes, size_basis=volume.basis)
         return None
 
+    def _restore_test(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
+        latest = self.db.execute("""
+            SELECT record_id, finished_at, collected_at, ok, failed_count, stale_count
+            FROM backup_report_runs
+            WHERE report_id = ? AND finished_at <= ? AND collected_at <= ?
+            ORDER BY finished_at DESC, collected_at DESC, record_id DESC
+            LIMIT 1
+        """, [rule.entity, self.as_of, self.as_of]).fetchone()
+        if rule.kind == AlertKind.RESTORE_TEST_STALE:
+            finished_at = latest[1] if latest else None
+            reference = finished_at or min(self.reports_expected.get(rule.entity, self.as_of), self.as_of)
+            age_seconds = (self.as_of - reference).total_seconds()
+            max_age_hours = self.report_age_hours[rule.entity]
+            if age_seconds > max_age_hours * 3600:
+                return _reason(rule, reference, last_finished_at=finished_at.isoformat() if finished_at else None,
+                               age_seconds=age_seconds, max_age_hours=max_age_hours)
+            return None
+
+        if latest is None:
+            return _diagnostic(rule, "no_valid_report")
+        record_id, finished_at, collected_at, ok, failed_count, stale_count = latest
+        if ok and not (failed_count or stale_count):
+            return None
+        guests = self.db.execute("""
+            SELECT guest, result, error FROM backup_report_results
+            WHERE record_id = ? AND result IN ('failed', 'stale')
+            ORDER BY result_index
+        """, [record_id]).fetchall()
+        details = []
+        # Bound the guest list within ntfy's message budget, keeping whole UTF-8 entries.
+        remaining = 1600
+        for guest, result, error in guests:
+            name = display_text(guest)
+            name = name if len(name) <= 100 else name[:99] + "…"
+            message = display_text(error or "")
+            entry = f"{name} ({result})" + (f": {message}" if message else "")
+            remaining -= len(entry.encode("utf-8")) + 2
+            if remaining < 0:
+                details.append("…")
+                break
+            details.append(entry)
+        return _reason(rule, finished_at, collected_at, ok=ok, failed_count=failed_count,
+                       stale_count=stale_count, failing_guests="; ".join(details) if details else None)
+
     def check(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
         match rule.kind:
             case AlertKind.POOL_USAGE | AlertKind.POOL_FULL_WITHIN:
@@ -602,6 +661,8 @@ class _Evidence:
                 return self._backup_missing(rule)
             case AlertKind.BACKUP_STOPPED_SHARE:
                 return self._backup_share(rule)
+            case AlertKind.RESTORE_TEST_FAILED | AlertKind.RESTORE_TEST_STALE:
+                return self._restore_test(rule)
             case AlertKind.GUEST_STOPPED:
                 sample = self._latest(rule, "guest_samples", "source/proxmox", "state")
                 if isinstance(sample, AlertDiagnostic):
