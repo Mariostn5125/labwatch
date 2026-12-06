@@ -497,7 +497,10 @@ def _weekly(
         SELECT window_start, window_end, a.source_id, a.job_id, a.guest_kind, a.guest_id, a.size_basis,
             coalesce(sum(a.backup_size_bytes), 0) AS total_bytes,
             coalesce(sum(a.backup_size_bytes) FILTER (WHERE a.guest_state_at_backup = 'stopped'), 0) AS stopped_bytes,
+            count(a.backup_size_bytes) AS known_size_count,
             count(*) FILTER (WHERE a.backup_size_bytes IS NULL) AS unknown_size_count,
+            count(*) FILTER (WHERE a.guest_state_at_backup IS NULL
+                OR a.guest_state_at_backup = 'unknown') AS unknown_state_count,
             coalesce(sum(a.backup_size_bytes) FILTER (WHERE a.guest_state_at_backup IS NULL
                 OR a.guest_state_at_backup = 'unknown'), 0)
                 AS unknown_state_bytes,
@@ -509,7 +512,8 @@ def _weekly(
             AND a.task_ended_at >= window_start AND a.task_ended_at < window_end
             AND NOT EXISTS (
                 SELECT 1 FROM task_events t WHERE t.source_id = a.source_id AND t.task_id = a.task_id
-                    AND t.result <> 'success'
+                    AND (t.result <> 'success' OR t.conflicting_copies
+                        OR t.ended_at IS DISTINCT FROM a.task_ended_at OR t.job_id IS DISTINCT FROM a.job_id)
             )
         GROUP BY ALL
         ORDER BY ALL

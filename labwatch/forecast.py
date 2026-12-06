@@ -112,10 +112,8 @@ def _estimate(result: Forecast, samples: Sequence[_Sample], config: Config) -> F
     ), outliers=outliers)
 
 
-def run(config: Config, *, clock: Clock | None = None) -> tuple[ForecastSummary, ...]:
-    """Refresh telemetry and atomically replace the forecast snapshot."""
-    store = RawStore(config.runtime.data_dir)
-    as_of = clock.now() if clock is not None else datetime.now(UTC)
+def evaluate(db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime) -> tuple[ForecastSummary, ...]:
+    """Estimate from the caller's quality-checked snapshot."""
     window_days = config.forecast.window_days
     if window_days <= (as_of.date() - date.min).days:
         window_start = as_of - timedelta(days=window_days)
@@ -125,32 +123,39 @@ def run(config: Config, *, clock: Clock | None = None) -> tuple[ForecastSummary,
     zfs_pools = tuple(f"zfs/{pool}" for pool in config.zfs.pools) if config.zfs.enabled else ()
     pools: dict[str, list[_Sample]] = {pool_id: [] for pool_id in sorted(proxmox_pools + zfs_pools)}
 
+    rows = db.execute("""
+        WITH usable AS (
+            SELECT entity_id, least(collected_at, observed_at) AS sample_at, used_bytes, total_bytes
+            FROM pool_samples
+            WHERE ((source_id = 'source/proxmox' AND entity_id IN (SELECT unnest(?::VARCHAR[])))
+                OR (source_id = 'source/zfs' AND entity_id IN (SELECT unnest(?::VARCHAR[]))))
+                AND total_bytes > 0 AND least(collected_at, observed_at) <= ?
+            QUALIFY row_number() OVER (
+                PARTITION BY entity_id, sample_at ORDER BY collected_at DESC, run_id DESC, record_id DESC
+            ) = 1
+        )
+        SELECT * FROM usable
+        QUALIFY sample_at >= ? OR row_number() OVER (PARTITION BY entity_id ORDER BY sample_at DESC) = 1
+        ORDER BY entity_id, sample_at
+    """, [list(proxmox_pools), list(zfs_pools), as_of, window_start]).fetchall()
+    for pool_id, at, used, capacity in rows:
+        pools[pool_id].append(_Sample(at, used, capacity))
+    return tuple(
+        _estimate(Forecast(pool_id, as_of, window_start), samples, config)
+        for pool_id, samples in pools.items()
+    )
+
+
+def run(config: Config, *, clock: Clock | None = None) -> tuple[ForecastSummary, ...]:
+    """Refresh telemetry and atomically replace the forecast snapshot."""
+    store = RawStore(config.runtime.data_dir)
+    as_of = clock.now() if clock is not None else datetime.now(UTC)
     with store.write_lock():
         # Use the configured rebuild from quality.load and hold its lock through forecast publication.
         path = _rebuild_locked(store, None, None, config=config, as_of=as_of)
         with duckdb.connect(str(path), config={"autoinstall_known_extensions": "false", "TimeZone": "UTC"}) as db:
             db.begin()
-            rows = db.execute("""
-                WITH usable AS (
-                    SELECT entity_id, least(collected_at, observed_at) AS sample_at, used_bytes, total_bytes
-                    FROM pool_samples
-                    WHERE ((source_id = 'source/proxmox' AND entity_id IN (SELECT unnest(?::VARCHAR[])))
-                        OR (source_id = 'source/zfs' AND entity_id IN (SELECT unnest(?::VARCHAR[]))))
-                        AND total_bytes > 0 AND least(collected_at, observed_at) <= ?
-                    QUALIFY row_number() OVER (
-                        PARTITION BY entity_id, sample_at ORDER BY collected_at DESC, run_id DESC, record_id DESC
-                    ) = 1
-                )
-                SELECT * FROM usable
-                QUALIFY sample_at >= ? OR row_number() OVER (PARTITION BY entity_id ORDER BY sample_at DESC) = 1
-                ORDER BY entity_id, sample_at
-            """, [list(proxmox_pools), list(zfs_pools), as_of, window_start]).fetchall()
-            for pool_id, at, used, capacity in rows:
-                pools[pool_id].append(_Sample(at, used, capacity))
-            summaries = tuple(
-                _estimate(Forecast(pool_id, as_of, window_start), samples, config)
-                for pool_id, samples in pools.items()
-            )
+            summaries = evaluate(db, config, as_of=as_of)
             db.execute("""
                 CREATE OR REPLACE TABLE forecasts (
                     pool_id VARCHAR PRIMARY KEY, as_of TIMESTAMPTZ NOT NULL, window_start TIMESTAMPTZ NOT NULL,

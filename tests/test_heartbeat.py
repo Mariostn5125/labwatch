@@ -131,12 +131,13 @@ class HeartbeatTest(unittest.TestCase):
         option = ["--config", str(self.config_path)]
         http = FakeTransport()
         with patch.object(SecretFile, "read", side_effect=AssertionError("unexpected credential read")) as read:
-            for args, code in (([*option, "--help"], 0), (["report", *option], 2), ([*option, "demo"], 2)):
+            for args, code in (([*option, "--help"], 0), ([*option, "demo"], 2)):
                 with self.subTest(args=args), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                     with self.assertRaises(SystemExit) as caught:
                         main(args, clock=FakeClock(NOW), http=http)
                     self.assertEqual(caught.exception.code, code)
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                self.assertEqual(main(["report", *option], clock=FakeClock(NOW), http=http), 0)
                 main(["check", *option], clock=FakeClock(NOW), http=http)
             read.assert_not_called()
         self.assertEqual(http.requests, [])

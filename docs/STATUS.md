@@ -369,16 +369,28 @@
   passed offline. Tests cover eligible and skipped runs, standalone CLI commands,
   retry and timeout behavior, lock contention, secret redaction, and a simulated
   external checker that detects when pings stop. No dependencies were added.
+- Completed milestone 18. `labwatch report --config` renders the previous seven
+  complete UTC days to stdout or atomically replaces a Markdown file with
+  `--output`. It refreshes quality-checked telemetry and uses the existing
+  forecast and incident evaluators under the shared lock. The report includes
+  collection and job coverage, availability, GPU activity and delivery counts
+  without sending notifications or writing raw data.
+- Successful backup totals reconcile to deduplicated guest artifacts within
+  each size basis. The report shows missing artifact evidence, unknown sizes and
+  states, and failed partial volume separately. The offline fixture exercises the
+  720 GiB and 55% stopped case, exact UTC window bounds, and CLI error handling.
+- Verified milestone 18 with `./check.sh`. All 231 tests and syntax compilation
+  passed offline. No dependencies were added.
 
 ## Next
 
-- Implement weekly reporting, pipeline scheduling and timers, and the multi-week
-  synthetic demo. Wire heartbeat delivery into the scheduled runner in milestone
-  19. External checker provisioning is operator work. Cursor persistence remains
+- Implement pipeline scheduling and timers and the multi-week synthetic demo.
+  Wire heartbeat delivery into the scheduled runner in milestone 19. External
+  checker provisioning is operator work. Cursor persistence remains
   later work. Callers provide history options and explicit bindings where
   the task API does not expose job identity.
 
 ## Blocked
 
-- No blockers for milestone 17. Building and installing the console command
+- No blockers for milestone 18. Building and installing the console command
   remains coordinator work.

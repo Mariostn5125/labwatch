@@ -4,10 +4,8 @@
 
 Target Python 3.12. One CLI provides `collect`, `check`, `forecast`, `alert`, and
 `report`, plus a planned offline `demo` command. Each invocation finishes; a systemd
-timer schedules work. There is no daemon. The repository currently implements the
-CLI skeleton, typed configuration, lazy secret files and their tests. Pipeline
-commands return status 2 until implemented; `--help` works. Run the skeleton
-with `python3 -m labwatch`. Packaging declares the installed `labwatch` command.
+timer schedules work. There is no daemon. Run the CLI with `python3 -m labwatch`.
+Packaging declares the installed `labwatch` command.
 
 The eventual command sequence is collect, check, forecast, alert. A separate
 weekly timer runs report. Each command accepts `--config /etc/labwatch/config.toml`;
@@ -96,7 +94,7 @@ docs/                 design and current status
 ```
 
 The package entry points, configuration, collectors, storage, checks, forecasts,
-alerts and delivery modules exist with their tests. Reporting, demo replay and
+alerts, delivery and reporting modules exist with their tests. Demo replay and
 the scheduled runner remain planned. Keep adapters separate from parsers and
 calculations so tests can inject time and transport.
 
@@ -217,7 +215,7 @@ collectors and completed parts so a crash or partial run remains visible.
 | service_samples | service_id, collected_at, status_code, latency_ms, healthy, error_code | Health probe evidence, including observed failures |
 | quality_results | run_id, entity_id, rule, severity, observed_at, detail | Freshness, missing intervals and invalid values |
 | forecasts | pool_id, as_of, window_start, daily_rate_bytes, full_at, confidence, r_squared, residual_std_bytes, sample_count, reason | Explainable derived estimate |
-| weekly_backup_volume | window_start, window_end, job_id, guest_id, size_basis, total_bytes, stopped_bytes, unknown_size_count, unknown_state_bytes, coverage_complete | Rebuildable aggregation of successful completed guest artifacts, used by report and share rule |
+| weekly_backup_volume | window_start, window_end, job_id, guest_id, size_basis, total_bytes, stopped_bytes, known_size_count, unknown_size_count, unknown_state_count, unknown_state_bytes, coverage_complete | Rebuildable aggregation of successful completed guest artifacts, used by report and share rule |
 | alert_state / outbox | incident_key, active, last_seen_at, last_sent_at, payload_hash, delivery_id, delivery_status | Mutable delivery state; kept outside rebuildable telemetry tables |
 
 DuckDB queries raw Parquet directly and rebuilds typed clean tables in transactions
@@ -414,6 +412,15 @@ Show bytes and GiB (2^30 bytes), with an explicit size basis and UTC window.
 Empty periods render an explicit no-data section. Sort output stably
 and inject the clock for exact fixture comparisons.
 
+`labwatch report --config PATH` writes to stdout. Add `--output PATH` to replace
+a Markdown file atomically. The command returns 0 when it produces the report,
+including when it reports quality failures or an empty week. Operational and
+configuration errors return 1 and 2, respectively. Weekly counts use the UTC
+window. Open incidents, freshness, job inventory, and forecasts use evidence
+available as of the injected clock. The report holds the shared data-directory
+lock through rendering and file publication. It reads alert delivery counts,
+with no alert or heartbeat sends.
+
 Deploy systemd oneshot units and timers after end-to-end testing: frequent
 collection/pipeline runs and weekly reporting. Use an unprivileged service account,
 external config/secret files, a writable external data directory, and the same
@@ -510,7 +517,7 @@ Each task includes tests and must pass `./check.sh` before handoff.
 | 15 | Monitoring rule evaluation | Synthetic data stale for 36 hours and consecutive failures trigger one monitoring incident per source; source freshness cannot hide missing entities; startup grace, failures interrupted by success, restart and disabled-source cases pass |
 | 16 | Durable ntfy outbox and cooldown | Fake HTTP success/failure, restart, cooldown boundaries and lock contention verify retries and persisted suppression, including monitoring incidents |
 | 17 | Optional external heartbeat delivery (done) | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
-| 18 | Weekly Markdown report | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
+| 18 | Weekly Markdown report (done) | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
 | 19 | Complete pipeline runner and scheduled deployment templates | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
 | 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces the made-up 87% pool, 36-hour stale source, failed backup and 720 GiB/55% stopped share; cooldown and repeatability checks pass without network or secrets |
 

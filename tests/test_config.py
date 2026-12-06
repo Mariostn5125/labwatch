@@ -374,15 +374,14 @@ class ConfigTest(unittest.TestCase):
             load_config(self.config_path)
 
     def test_cli_loads_config_before_stub_and_returns_two_on_errors(self) -> None:
-        for command in ("collect", "report"):
-            for before in (True, False):
-                with self.subTest(command=command, before=before):
-                    option = ["--config", str(ROOT / "config.example.toml")]
-                    arguments = option + [command] if before else [command] + option
-                    result = subprocess.run([sys.executable, "-m", "labwatch", *arguments],
-                                            capture_output=True, text=True, check=False, cwd=ROOT)
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn(f"{command} is not implemented yet", result.stderr)
+        for before in (True, False):
+            with self.subTest(before=before):
+                option = ["--config", str(ROOT / "config.example.toml")]
+                arguments = option + ["collect"] if before else ["collect"] + option
+                result = subprocess.run([sys.executable, "-m", "labwatch", *arguments],
+                                        capture_output=True, text=True, check=False, cwd=ROOT)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("collect is not implemented yet", result.stderr)
         for path in (FIXTURES / "invalid-config.toml", self.config_path):
             with self.subTest(path=path):
                 result = subprocess.run([sys.executable, "-m", "labwatch", "collect", "--config", str(path)],

@@ -2,9 +2,11 @@
 
 import argparse
 from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
 import sys
 
-from labwatch.collectors.base import Clock, HTTPTransport
+from labwatch.collectors.base import Clock, FixedClock, HTTPTransport
 from labwatch.config import ConfigError, load_config
 
 
@@ -27,14 +29,34 @@ def main(
             "--config", default=argparse.SUPPRESS,
             help="Path to external TOML configuration",
         )
+        if command == "report":
+            subparser.add_argument("--output", type=Path, help="Write Markdown to this path instead of stdout")
     args = parser.parse_args(argv)
-    if args.command in ("check", "forecast", "alert") and args.config is None:
+    if args.command in ("check", "forecast", "alert", "report") and args.config is None:
         parser.error(f"{args.command} requires --config")
     if args.config is not None:
         try:
             config = load_config(args.config)
         except ConfigError as error:
             parser.error(str(error))
+        if args.command == "report":
+            import duckdb
+
+            from labwatch.report import run
+            from labwatch.store import DataDirectoryLockedError
+
+            try:
+                report_clock = clock if clock is not None else FixedClock(datetime.now(UTC))
+                markdown = run(config, clock=report_clock, output=args.output)
+                if args.output is None:
+                    print(markdown, end="")
+            except DataDirectoryLockedError as error:
+                print(f"labwatch: {error}", file=sys.stderr)
+                return 1
+            except (duckdb.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
+                print("labwatch: could not write weekly report", file=sys.stderr)
+                return 1
+            return 0
         if args.command == "alert":
             import duckdb
 

@@ -5,11 +5,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from fractions import Fraction
+from typing import NamedTuple
 
 import duckdb
 
 from labwatch.collectors.base import Clock
 from labwatch.config import AlertConfig, AlertKind, Config
+from labwatch.forecast import Forecast, ForecastSummary
 from labwatch.models import Scalar, require_utc
 from labwatch.quality import QualityResult, _expected_entities, enabled_collectors
 from labwatch.rebuild import _rebuild_locked
@@ -75,7 +77,7 @@ class AlertEvaluation:
     quality_results: tuple[QualityResult, ...]
 
 
-def _week(as_of: datetime) -> tuple[datetime, datetime]:
+def report_week(as_of: datetime) -> tuple[datetime, datetime]:
     end = as_of.replace(hour=0, minute=0, second=0, microsecond=0)
     return end - timedelta(days=7), end
 
@@ -91,17 +93,20 @@ def run(config: Config, *, clock: Clock | None = None) -> AlertEvaluation:
 def _run_locked(config: Config, store: RawStore, as_of: datetime) -> AlertEvaluation:
     """Refresh and evaluate while the caller owns the data-directory lock."""
     require_utc(as_of)
-    path = _rebuild_locked(store, *_week(as_of), config=config, as_of=as_of)
+    path = _rebuild_locked(store, *report_week(as_of), config=config, as_of=as_of)
     with duckdb.connect(str(path), read_only=True, config={
         "autoinstall_known_extensions": "false", "TimeZone": "UTC",
     }) as db:
         return evaluate(db, config, as_of=as_of)
 
 
-def evaluate(db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime) -> AlertEvaluation:
+def evaluate(
+    db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime,
+    forecasts: tuple[ForecastSummary, ...] | None = None,
+) -> AlertEvaluation:
     """Read an existing quality load. The caller owns the connection and snapshot."""
     require_utc(as_of)
-    evidence = _Evidence(db, config, as_of)
+    evidence = _Evidence(db, config, as_of, forecasts)
     monitoring = _monitoring_reasons(db, config, as_of)
     groups: dict[tuple[ProblemFamily, str], list[tuple[AlertConfig, AlertReason]]] = defaultdict(list)
     diagnostics = []
@@ -130,6 +135,95 @@ def evaluate(db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime) 
         FROM quality_results ORDER BY entity_id, rule, observed_at, run_id, severity, detail
     """).fetchall())
     return AlertEvaluation(incidents, tuple(diagnostics), quality_results)
+
+
+def backup_coverage(
+    db: duckdb.DuckDBPyConnection, source: str, job_id: str, start: datetime, end: datetime, as_of: datetime,
+) -> bool:
+    """Check whether validated task-query intervals cover the entire window."""
+    intervals = db.execute("""
+        SELECT coverage_start, coverage_end FROM backup_jobs
+        WHERE source_id = ? AND entity_id = ? AND job_id = ?
+            AND coverage_complete AND coverage_start <= ? AND coverage_end >= ?
+            AND greatest(least(collected_at, observed_at), coverage_end) <= ?
+        ORDER BY coverage_start, coverage_end
+    """, [source, job_id, job_id, end, start, as_of]).fetchall()
+    covered_to = start
+    for lower, upper in intervals:
+        if lower > covered_to:
+            return False
+        covered_to = max(covered_to, upper)
+        if covered_to >= end:
+            return True
+    return False
+
+
+class WeeklyShare(NamedTuple):
+    basis: str
+    total_bytes: int
+    stopped_bytes: int
+
+    @property
+    def percent(self) -> float:
+        return 100 * self.stopped_bytes / self.total_bytes
+
+
+def weekly_share(db: duckdb.DuckDBPyConnection, source: str, job_id: str, as_of: datetime) -> WeeklyShare | str:
+    """Return the supported share inputs or the reason the share is unknown."""
+    start, end = report_week(as_of)
+    rows = db.execute("""
+        SELECT size_basis, sum(total_bytes), sum(stopped_bytes),
+               sum(unknown_size_count), sum(unknown_state_count), bool_and(coverage_complete)
+        FROM weekly_backup_volume
+        WHERE source_id = ? AND job_id = ? AND window_start = ? AND window_end = ?
+        GROUP BY size_basis
+        ORDER BY size_basis
+    """, [source, job_id, start, end]).fetchall()
+    if not backup_coverage(db, source, job_id, start, end, as_of) or any(not row[5] for row in rows):
+        return "incomplete_backup_coverage"
+    if not rows:
+        return "no_successful_backup_volume"
+    if any(row[3] for row in rows):
+        return "unknown_backup_size"
+    if len(rows) != 1:
+        return "mixed_backup_size_basis"
+    basis, total, stopped, _, unknown_state_count, _ = rows[0]
+    if basis not in ("archive", "logical"):
+        return "unknown_backup_size_basis"
+
+    # A complete task query does not guarantee that enrichment recovered
+    # every successful artifact. Missing logs cannot establish a denominator.
+    unknown_volume = db.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM task_events t
+            WHERE t.source_id = ? AND t.job_id = ? AND t.task_kind = 'vzdump'
+                AND coalesce(t.ended_at, t.started_at) >= ? AND coalesce(t.ended_at, t.started_at) < ?
+                AND (t.result = 'unknown' OR coalesce(t.conflicting_copies, false)
+                    OR t.job_mapping IN ('ambiguous', 'unknown')
+                    OR (t.result = 'success' AND NOT EXISTS (
+                        SELECT 1 FROM backup_artifacts a
+                        WHERE a.source_id = t.source_id AND a.job_id = t.job_id AND a.task_id = t.task_id
+                            AND a.result = 'success' AND a.task_ended_at = t.ended_at
+                    )))
+            UNION ALL
+            SELECT 1 FROM backup_artifacts a
+            WHERE a.source_id = ? AND a.job_id = ? AND a.result = 'unknown'
+                AND a.task_ended_at >= ? AND a.task_ended_at < ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM task_events t WHERE t.source_id = a.source_id AND t.task_id = a.task_id
+                        AND t.result IN ('failure', 'pending')
+                )
+        )
+    """, [source, job_id, start, end, source, job_id, start, end]).fetchone()[0]
+    if unknown_volume:
+        return "unknown_backup_volume"
+
+    if unknown_state_count:
+        return "unknown_backup_guest_state"
+    if not total:
+        return "zero_successful_backup_volume"
+
+    return WeeklyShare(basis, total, stopped)
 
 
 def _diagnostic(rule: AlertConfig, code: str, *times: datetime) -> AlertDiagnostic:
@@ -324,10 +418,14 @@ def _monitoring_reasons(
 
 
 class _Evidence:
-    def __init__(self, db: duckdb.DuckDBPyConnection, config: Config, as_of: datetime) -> None:
+    def __init__(
+        self, db: duckdb.DuckDBPyConnection, config: Config, as_of: datetime,
+        forecasts: tuple[ForecastSummary, ...] | None,
+    ) -> None:
         self.db = db
         self.config = config
         self.as_of = as_of
+        self.forecasts = None if forecasts is None else {item.forecast.pool_id: item.forecast for item in forecasts}
 
     def _stale(self, at: datetime) -> bool:
         return (self.as_of - at).total_seconds() > self.config.quality.max_age_seconds
@@ -367,14 +465,7 @@ class _Evidence:
                                used_bytes=used, total_bytes=capacity)
             return None
 
-        if not self.db.execute("""
-            SELECT count(*) FROM information_schema.tables
-            WHERE table_catalog = current_database() AND table_name = 'forecasts'
-        """).fetchone()[0]:
-            return _diagnostic(rule, "no_forecast")
-        forecast = self.db.execute("""
-            SELECT as_of, full_at, confidence, reason FROM forecasts WHERE pool_id = ?
-        """, [rule.entity]).fetchone()
+        forecast = self._pool_forecast(rule.entity)
         if forecast is None:
             return _diagnostic(rule, "no_forecast")
         forecast_at, full_at, confidence, reason = forecast
@@ -396,6 +487,19 @@ class _Evidence:
             return _reason(rule, fitted_at, forecast_at, entity=canonical,
                            full_at=full_at.isoformat(), confidence=confidence)
         return None
+
+    def _pool_forecast(self, pool_id: str) -> tuple[datetime, datetime | None, str, str | None] | None:
+        if self.forecasts is not None:
+            item: Forecast | None = self.forecasts.get(pool_id)
+            return (item.as_of, item.full_at, item.confidence, item.reason) if item else None
+        if not self.db.execute("""
+            SELECT count(*) FROM information_schema.tables
+            WHERE table_catalog = current_database() AND table_name = 'forecasts'
+        """).fetchone()[0]:
+            return None
+        return self.db.execute("""
+            SELECT as_of, full_at, confidence, reason FROM forecasts WHERE pool_id = ?
+        """, [pool_id]).fetchone()
 
     def _backup_failed(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
         rows = self.db.execute("""
@@ -437,23 +541,6 @@ class _Evidence:
             return _reason(rule, completed_at, at, coverage_at, result="failure", task_id=task_id)
         return None
 
-    def _coverage(self, rule: AlertConfig, start: datetime, end: datetime) -> bool:
-        intervals = self.db.execute("""
-            SELECT coverage_start, coverage_end FROM backup_jobs
-            WHERE source_id = 'source/proxmox' AND entity_id = ? AND job_id = ?
-                AND coverage_complete AND coverage_start <= ? AND coverage_end >= ?
-                AND greatest(least(collected_at, observed_at), coverage_end) <= ?
-            ORDER BY coverage_start, coverage_end
-        """, [rule.entity, rule.entity, end, start, self.as_of]).fetchall()
-        covered_to = start
-        for lower, upper in intervals:
-            if lower > covered_to:
-                return False
-            covered_to = max(covered_to, upper)
-            if covered_to >= end:
-                return True
-        return False
-
     def _backup_missing(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
         job = self._latest(rule, "backup_jobs", "source/proxmox", "enabled, mapping_known")
         if isinstance(job, AlertDiagnostic):
@@ -467,7 +554,7 @@ class _Evidence:
         if rule.missing_days > (self.as_of - datetime.min.replace(tzinfo=UTC)).days:
             return _diagnostic(rule, "incomplete_backup_coverage", at)
         start = self.as_of - timedelta(days=rule.missing_days)
-        if not self._coverage(rule, start, self.as_of):
+        if not backup_coverage(self.db, "source/proxmox", rule.entity, start, self.as_of, self.as_of):
             return _diagnostic(rule, "incomplete_backup_coverage", start, at, self.as_of)
 
         results = {result for result, in self.db.execute("""
@@ -486,76 +573,13 @@ class _Evidence:
         return _reason(rule, start, at, self.as_of, successful_completions=0)
 
     def _backup_share(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
-        start, end = _week(self.as_of)
-        rows = self.db.execute("""
-            SELECT size_basis, sum(total_bytes), sum(stopped_bytes),
-                   sum(unknown_size_count), sum(unknown_state_bytes), bool_and(coverage_complete)
-            FROM weekly_backup_volume
-            WHERE source_id = 'source/proxmox' AND job_id = ? AND window_start = ? AND window_end = ?
-            GROUP BY size_basis
-            ORDER BY size_basis
-        """, [rule.entity, start, end]).fetchall()
-        if not self._coverage(rule, start, end) or any(not row[5] for row in rows):
-            return _diagnostic(rule, "incomplete_backup_coverage", start, end)
-        if not rows:
-            return _diagnostic(rule, "no_successful_backup_volume", start, end)
-        if any(row[3] for row in rows):
-            return _diagnostic(rule, "unknown_backup_size", start, end)
-        if len(rows) != 1:
-            return _diagnostic(rule, "mixed_backup_size_basis", start, end)
-        basis, total, stopped, _, unknown_state_bytes, _ = rows[0]
-        if basis not in ("archive", "logical"):
-            return _diagnostic(rule, "unknown_backup_size_basis", start, end)
-
-        # A complete task query does not guarantee that enrichment recovered
-        # every successful artifact. Missing logs cannot establish a denominator.
-        unknown_volume = self.db.execute("""
-            SELECT EXISTS (
-                SELECT 1 FROM task_events t
-                WHERE t.source_id = 'source/proxmox' AND t.job_id = ? AND t.task_kind = 'vzdump'
-                    AND coalesce(t.ended_at, t.started_at) >= ? AND coalesce(t.ended_at, t.started_at) < ?
-                    AND (t.result = 'unknown' OR coalesce(t.conflicting_copies, false)
-                        OR (t.result = 'success' AND NOT EXISTS (
-                            SELECT 1 FROM backup_artifacts a
-                            WHERE a.source_id = t.source_id AND a.job_id = t.job_id AND a.task_id = t.task_id
-                                AND a.result = 'success'
-                        )))
-                UNION ALL
-                SELECT 1 FROM backup_artifacts a
-                WHERE a.source_id = 'source/proxmox' AND a.job_id = ? AND a.result = 'unknown'
-                    AND a.task_ended_at >= ? AND a.task_ended_at < ?
-                    AND NOT EXISTS (
-                        SELECT 1 FROM task_events t WHERE t.source_id = a.source_id AND t.task_id = a.task_id
-                            AND t.result IN ('failure', 'pending')
-                    )
-            )
-        """, [rule.entity, start, end, rule.entity, start, end]).fetchone()[0]
-        if unknown_volume:
-            return _diagnostic(rule, "unknown_backup_volume", start, end)
-
-        # The weekly rollup tracks unknown-state bytes. A zero-byte artifact
-        # with unknown state still leaves the evidence incomplete.
-        unknown_state = unknown_state_bytes or self.db.execute("""
-            SELECT EXISTS (
-                SELECT 1 FROM backup_artifacts a
-                WHERE a.source_id = 'source/proxmox' AND a.job_id = ?
-                    AND a.result = 'success' AND a.volume_category = 'successful'
-                    AND a.task_ended_at >= ? AND a.task_ended_at < ?
-                    AND (a.guest_state_at_backup IS NULL OR a.guest_state_at_backup = 'unknown')
-                    AND NOT EXISTS (
-                        SELECT 1 FROM task_events t WHERE t.source_id = a.source_id AND t.task_id = a.task_id
-                            AND t.result <> 'success'
-                    )
-            )
-        """, [rule.entity, start, end]).fetchone()[0]
-        if unknown_state:
-            return _diagnostic(rule, "unknown_backup_guest_state", start, end)
-        if not total:
-            return _diagnostic(rule, "zero_successful_backup_volume", start, end)
-
-        if 100 * stopped > _threshold(rule, total):
-            return _reason(rule, start, end, stopped_share_percent=100 * stopped / total,
-                           stopped_bytes=stopped, total_bytes=total, size_basis=basis)
+        start, end = report_week(self.as_of)
+        volume = weekly_share(self.db, "source/proxmox", rule.entity, self.as_of)
+        if isinstance(volume, str):
+            return _diagnostic(rule, volume, start, end)
+        if 100 * volume.stopped_bytes > _threshold(rule, volume.total_bytes):
+            return _reason(rule, start, end, stopped_share_percent=volume.percent,
+                           stopped_bytes=volume.stopped_bytes, total_bytes=volume.total_bytes, size_basis=volume.basis)
         return None
 
     def check(self, rule: AlertConfig) -> AlertReason | AlertDiagnostic | None:
