@@ -7,7 +7,7 @@ paths are relative to the config file, never to the invoking working directory.
 Proxmox storage IDs are node/storage/pool; local ZFS IDs are zfs/pool.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 import ipaddress
 import math
@@ -97,8 +97,8 @@ class NtfyConfig:
 @dataclass(frozen=True)
 class HeartbeatConfig:
     enabled: bool = False
-    url: str | None = None
-    token_file: SecretFile | None = None
+    url: str | None = field(default=None, repr=False)
+    token_file: SecretFile | None = field(default=None, repr=False)
 
 
 class AlertKind(StrEnum):

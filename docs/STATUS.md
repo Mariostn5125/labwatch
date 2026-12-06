@@ -360,15 +360,25 @@
   passed offline. Tests cover grouped monitoring incidents, transient and
   permanent failures, restart, cooldown boundaries, rebuild, incident reopening,
   lock contention, CLI exits, and credential redaction. No dependencies were added.
+- Completed milestone 17. `labwatch.heartbeat.deliver` sends an optional HTTPS
+  success ping with the run ID and UTC completion time after all required
+  stages succeed. It reads the optional token on demand, uses the shared writer
+  lock, and returns a typed status and safe failure code. Transient errors use
+  bounded retries, and redirects fail immediately.
+- Verified milestone 17 with `./check.sh`. All 223 tests and syntax compilation
+  passed offline. Tests cover eligible and skipped runs, standalone CLI commands,
+  retry and timeout behavior, lock contention, secret redaction, and a simulated
+  external checker that detects when pings stop. No dependencies were added.
 
 ## Next
 
-- Implement heartbeat delivery, weekly reporting, pipeline scheduling and
-  timers, and the multi-week synthetic demo. Cursor persistence remains
+- Implement weekly reporting, pipeline scheduling and timers, and the multi-week
+  synthetic demo. Wire heartbeat delivery into the scheduled runner in milestone
+  19. External checker provisioning is operator work. Cursor persistence remains
   later work. Callers provide history options and explicit bindings where
   the task API does not expose job identity.
 
 ## Blocked
 
-- No blockers for milestone 16. Building and installing the console command
+- No blockers for milestone 17. Building and installing the console command
   remains coordinator work.

@@ -95,10 +95,10 @@ config.example.toml   validated synthetic schema; no working credentials
 docs/                 design and current status
 ```
 
-The package entry points and config module exist with their tests. All collection,
-delivery, storage, reporting, heartbeat and demo modules remain planned. Create
-these modules when their small tasks are implemented. Keep adapters
-separate from parsers and calculations so tests can inject time and transport.
+The package entry points, configuration, collectors, storage, checks, forecasts,
+alerts and delivery modules exist with their tests. Reporting, demo replay and
+the scheduled runner remain planned. Keep adapters separate from parsers and
+calculations so tests can inject time and transport.
 
 ## Configuration and collection
 
@@ -138,7 +138,7 @@ uses the same lazy `SecretFile` loader as other credentials. Resolve relative pa
 beside the config file. Reject credentials, fragments and query parameters in
 heartbeat URLs, as for the other HTTPS endpoints. The example explicitly sets
 `enabled = false` and supplies only a synthetic URL; no heartbeat is delivered by
-configuration loading or any current CLI stub.
+configuration loading or any current CLI command.
 
 The collector protocol is conceptually:
 
@@ -368,27 +368,36 @@ diagnosis. No recovery notifications are planned in the first version.
 ### External dead-man heartbeat
 
 When explicitly enabled, send one HTTPS POST to `heartbeat.url` after a successful
-scheduled pipeline run, with run ID and completion time, using bounded timeouts
-and retries. Optional authorization comes from the external token file, read only
-at delivery. Never log the full URL or authorization because real checker URLs may
-contain secret path segments; do not follow redirects with credentials.
+scheduled pipeline run. The JSON body contains `run_id` and `completed_at` (ISO
+8601 UTC). Use the configured HTTP timeout and attempt limit. Retry timeouts,
+connection and DNS errors, HTTP 429 and 5xx with exponential delays starting at
+one second and capped at 30 seconds. An acknowledged 2xx ends delivery. A lost
+response can cause the same run ID to be posted again. Optional bearer authorization
+comes from the external token file, read only at delivery. Keep request paths,
+queries and credentials out of diagnostics and persisted state. Treat redirects as
+delivery failures.
 
-A run here means the complete collect/check/forecast/alert sequence, including any
-scheduled report, not an individual read-only CLI command. Success requires all
-required collectors and checks to complete and required notifications to be
-accepted. Insufficient forecasting history with a documented result is not a
-crash; a real service being down can still be valid telemetry successfully alerted
-on. Partial collection, stale required data, a crashed stage or failed delivery
-must not send a success ping. Standalone help, reports and demo runs cannot mask a
-stopped production collector by sending heartbeat success.
+A scheduled run covers the complete collect/check/forecast/alert sequence and any
+scheduled report. Success requires all required collectors and checks to complete
+and required notifications to be accepted. A documented insufficient-history
+forecast counts as complete. A service outage can still produce valid telemetry
+and a successful alert. Partial collection, stale required data, a crashed stage
+or failed delivery must not send a success ping. Standalone help, reports, checks
+and demo runs never send a heartbeat. The runner calls
+`labwatch.heartbeat.deliver` once with a `RunResult` after the scheduled stages
+release their locks. Delivery uses the same data-directory lock while sending.
 
-The checker runs outside the monitored host/container, maintains its own timeout
-of the collection cadence plus a documented grace period, and notifies through an
-independent route when pings cease. Disabling the timer, stopping labwatch or losing
-the entire host must therefore be visible without local execution. Heartbeat
-delivery failure is an operational failure and withholds success; record it
-without recursively attempting another heartbeat. Heartbeat transport and external
-checker provisioning are future work; this change implements configuration only.
+The checker runs outside the monitored host/container and notifies through an
+independent route when pings cease. Set its timeout to
+`runtime.collection_interval_seconds` plus a grace period that covers normal run
+and delivery delays. For example, with the example config's 15-minute cadence
+and five minutes of grace, alert when 20 minutes have elapsed since the last
+received ping. Disabling the timer, stopping labwatch or losing the entire host
+must be visible without local execution. Heartbeat delivery returns an operational
+failure to the runner, which records it. Heartbeat code sends only the configured
+success ping and its bounded retries. Milestone 17 implements the transport.
+Milestone 19 wires it into the scheduled runner. The operator provisions the
+external checker and its notification route.
 
 ## Reports, timers, and tests
 
@@ -500,7 +509,7 @@ Each task includes tests and must pass `./check.sh` before handoff.
 | 14 | Domain rule evaluation and incident grouping | Original six kinds plus backup_stopped_share pass boundaries; known stopped volume triggers, unknown/zero/mixed-basis volume does not; overlapping domain rules group correctly |
 | 15 | Monitoring rule evaluation | Synthetic data stale for 36 hours and consecutive failures trigger one monitoring incident per source; source freshness cannot hide missing entities; startup grace, failures interrupted by success, restart and disabled-source cases pass |
 | 16 | Durable ntfy outbox and cooldown | Fake HTTP success/failure, restart, cooldown boundaries and lock contention verify retries and persisted suppression, including monitoring incidents |
-| 17 | Optional external heartbeat delivery | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
+| 17 | Optional external heartbeat delivery (done) | Fake transport observes exactly one ping after complete success, none after partial failure or when disabled; simulated outside checker detects absent pings after timer/process stop; missing-token/HTTP failures remain safe |
 | 18 | Weekly Markdown report | Fixed seven-day fixture shows per-guest bytes, stopped share, quality and job/schedule coverage; totals reconcile to deduplicated tasks; unknown sizes/state, failed partial bytes and empty periods are explicit |
 | 19 | Complete pipeline runner and scheduled deployment templates | Injected failed collection/check still invokes monitoring alerts and withholds heartbeat; successful full sequence pings once; timers and external paths agree |
 | 20 | Ship multi-week demo dataset and offline replay command | Replay shipped manifest through real pipeline in a temp directory with fake ntfy; report reproduces the made-up 87% pool, 36-hour stale source, failed backup and 720 GiB/55% stopped share; cooldown and repeatability checks pass without network or secrets |
