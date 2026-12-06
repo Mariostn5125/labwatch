@@ -374,7 +374,7 @@ class ConfigTest(unittest.TestCase):
             load_config(self.config_path)
 
     def test_cli_loads_config_before_stub_and_returns_two_on_errors(self) -> None:
-        for command in ("collect", "alert", "report"):
+        for command in ("collect", "report"):
             for before in (True, False):
                 with self.subTest(command=command, before=before):
                     option = ["--config", str(ROOT / "config.example.toml")]

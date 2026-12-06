@@ -343,15 +343,32 @@
   failure is still the latest completed execution.
 - Verified with `./check.sh`. All 196 tests and syntax compilation passed
   offline. No dependencies were added.
+- Completed milestone 16. `labwatch alert --config` refreshes and evaluates
+  telemetry, then sends due incidents to ntfy under the same data-directory
+  lock. It returns 0 after successful or suppressed delivery, 1 for delivery
+  or operational failures, and 2 for configuration errors.
+- The outbox and incident cooldowns live in `state.duckdb`. Messages commit
+  before POST and retain their original payload and delivery ID across
+  retries, including when a queued incident has cleared. A 2xx commits
+  delivery and the group cooldown together. An interruption between acceptance
+  and that commit can repeat a message with the same delivery ID.
+- Delivery reads the optional bearer token only when a POST is due. Transient
+  failures retry with delays from one second up to 30 seconds, subject to the
+  configured attempt limit. Other failures stay pending for a later invocation.
+  Delivery diagnostics contain safe error codes.
+- Verified milestone 16 with `./check.sh`. All 211 tests and syntax compilation
+  passed offline. Tests cover grouped monitoring incidents, transient and
+  permanent failures, restart, cooldown boundaries, rebuild, incident reopening,
+  lock contention, CLI exits, and credential redaction. No dependencies were added.
 
 ## Next
 
-- Implement durable alert delivery and cooldowns, then alert CLI wiring,
-  reporting, timers, heartbeat delivery, and the multi-week synthetic demo.
-  Cursor persistence remains later work. Callers provide history options and
-  explicit bindings where the task API does not expose job identity.
+- Implement heartbeat delivery, weekly reporting, pipeline scheduling and
+  timers, and the multi-week synthetic demo. Cursor persistence remains
+  later work. Callers provide history options and explicit bindings where
+  the task API does not expose job identity.
 
 ## Blocked
 
-- No blockers for milestone 15. Building and installing the console command
+- No blockers for milestone 16. Building and installing the console command
   remains coordinator work.

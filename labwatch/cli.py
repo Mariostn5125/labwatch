@@ -4,11 +4,13 @@ import argparse
 from collections.abc import Sequence
 import sys
 
-from labwatch.collectors.base import Clock
+from labwatch.collectors.base import Clock, HTTPTransport
 from labwatch.config import ConfigError, load_config
 
 
-def main(argv: Sequence[str] | None = None, *, clock: Clock | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None, *, clock: Clock | None = None, http: HTTPTransport | None = None,
+) -> int:
     """Run the selected command."""
     parser = argparse.ArgumentParser(prog="labwatch", description=__doc__)
     parser.add_argument("--config", help="Path to external TOML configuration")
@@ -26,13 +28,33 @@ def main(argv: Sequence[str] | None = None, *, clock: Clock | None = None) -> in
             help="Path to external TOML configuration",
         )
     args = parser.parse_args(argv)
-    if args.command in ("check", "forecast") and args.config is None:
+    if args.command in ("check", "forecast", "alert") and args.config is None:
         parser.error(f"{args.command} requires --config")
     if args.config is not None:
         try:
             config = load_config(args.config)
         except ConfigError as error:
             parser.error(str(error))
+        if args.command == "alert":
+            import duckdb
+
+            from labwatch.notify import run
+            from labwatch.store import DataDirectoryLockedError
+
+            try:
+                delivery = run(config, clock=clock, http=http)
+            except ConfigError as error:
+                parser.error(str(error))
+            except DataDirectoryLockedError as error:
+                print(f"labwatch: {error}", file=sys.stderr)
+                return 1
+            except (duckdb.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
+                print("labwatch: could not evaluate or deliver alerts", file=sys.stderr)
+                return 1
+            print(f"Alerts: {delivery.sent} sent, {delivery.suppressed} suppressed, {len(delivery.failures)} failed")
+            for failure in delivery.failures:
+                print(f"labwatch: delivery {failure.delivery_id} failed ({failure.code})", file=sys.stderr)
+            return int(bool(delivery.failures))
         if args.command == "forecast":
             import duckdb
 

@@ -85,12 +85,17 @@ def run(config: Config, *, clock: Clock | None = None) -> AlertEvaluation:
     store = RawStore(config.runtime.data_dir)
     with store.write_lock():
         as_of = clock.now() if clock is not None else datetime.now(UTC)
-        require_utc(as_of)
-        path = _rebuild_locked(store, *_week(as_of), config=config, as_of=as_of)
-        with duckdb.connect(str(path), read_only=True, config={
-            "autoinstall_known_extensions": "false", "TimeZone": "UTC",
-        }) as db:
-            return evaluate(db, config, as_of=as_of)
+        return _run_locked(config, store, as_of)
+
+
+def _run_locked(config: Config, store: RawStore, as_of: datetime) -> AlertEvaluation:
+    """Refresh and evaluate while the caller owns the data-directory lock."""
+    require_utc(as_of)
+    path = _rebuild_locked(store, *_week(as_of), config=config, as_of=as_of)
+    with duckdb.connect(str(path), read_only=True, config={
+        "autoinstall_known_extensions": "false", "TimeZone": "UTC",
+    }) as db:
+        return evaluate(db, config, as_of=as_of)
 
 
 def evaluate(db: duckdb.DuckDBPyConnection, config: Config, *, as_of: datetime) -> AlertEvaluation:
