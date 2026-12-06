@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 import errno
-from http.client import HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection
 import json
 import socket
 import ssl
@@ -14,7 +14,7 @@ import time
 from urllib.parse import quote, urlsplit
 
 from labwatch.collectors.base import HTTPRequest, HTTPResponse, HTTPTransport, IOFailure
-from labwatch.config import Config, ConfigError
+from labwatch.config import Config, ConfigError, is_private_http_host
 from labwatch.models import ErrorCode, require_utc
 from labwatch.store import DataDirectoryLockedError, RawStore
 
@@ -74,7 +74,10 @@ def _transport_error(error: Exception) -> ErrorCode:
 
 
 class _HeartbeatTransport:
-    """Direct HTTPS with certificate verification and status-only responses."""
+    """Direct HTTPS or explicitly enabled private HTTP, with status-only responses."""
+
+    def __init__(self, *, allow_private_http: bool = False) -> None:
+        self._allow_private_http = allow_private_http
 
     def request(self, request: HTTPRequest) -> HTTPResponse:
         started = time.monotonic()
@@ -83,7 +86,15 @@ class _HeartbeatTransport:
             target = quote(url.path or "/", safe="/%:@!$&'()*+,;=-._~")
             if url.query:
                 target += f"?{url.query}"
-            with closing(HTTPSConnection(url.netloc, timeout=request.timeout_seconds)) as connection:
+            host = url.hostname
+            if url.scheme == "https":
+                connection = HTTPSConnection(url.netloc, timeout=request.timeout_seconds)
+            elif (url.scheme == "http" and self._allow_private_http and request.ca_file is None
+                  and host is not None and is_private_http_host(host)):
+                connection = HTTPConnection(host, port=url.port or 80, timeout=request.timeout_seconds)
+            else:
+                raise IOFailure(ErrorCode.INVALID_RESPONSE)
+            with closing(connection):
                 connection.request(request.method, target, body=request.body, headers=dict(request.headers))
                 with connection.getresponse() as response:
                     return HTTPResponse(response.status, b"", (time.monotonic() - started) * 1000)
@@ -120,7 +131,7 @@ def deliver(
     if heartbeat.url is None:
         return DeliveryResult(DeliveryStatus.FAILED, "missing_url")
 
-    transport = http if http is not None else _HeartbeatTransport()
+    transport = http if http is not None else _HeartbeatTransport(allow_private_http=heartbeat.allow_private_http)
     try:
         with RawStore(config.runtime.data_dir).write_lock():
             headers = (("Content-Type", "application/json"),)

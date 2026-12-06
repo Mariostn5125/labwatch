@@ -434,6 +434,12 @@
   partial stops and unknown states, and estimates savings for the displayed
   guests. The demo shows 396 GiB in potential savings and a projected 0% stopped
   share from its 720 GiB week with 55% stopped volume.
+- Added separate `allow_private_http` opt-ins for ntfy and heartbeat. HTTP
+  delivery requires a private or loopback IP literal. Both transports use
+  status-only responses and keep credentials out of diagnostics. Documented
+  the cleartext token risk and added offline config and delivery tests.
+- Verified the private HTTP opt-in with `./check.sh`. All 292 tests and syntax
+  compilation passed. No dependencies were added.
 
 ## Next
 

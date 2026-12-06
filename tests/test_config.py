@@ -15,6 +15,10 @@ from labwatch.config import AlertKind, Config, ConfigError, SecretFile, load_con
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
+DELIVERY_URLS = (
+    ("ntfy", "base_url", "https://example.com"),
+    ("heartbeat", "url", "https://example.com/heartbeat"),
+)
 
 
 class ConfigTest(unittest.TestCase):
@@ -279,6 +283,55 @@ class ConfigTest(unittest.TestCase):
                 self.assert_rejected(self.changed(original, '"http://example.com"'), "HTTPS URL")
         config = self.load_text(self.changed(valid_urls[2], '"https://example.com/health?detail=1"'))
         self.assertEqual(config.services[0].url, "https://example.com/health?detail=1")
+
+    def test_delivery_private_http_opt_in_accepts_only_the_listed_ip_ranges(self) -> None:
+        allowed = ("10.0.0.5", "172.16.0.5", "192.168.0.5", "127.0.0.5", "[fc00::5]", "[fd00::5]", "[::1]")  # privacy-gate: allow
+        rejected = ("example.com", "192.0.2.10", "[2001:db8::5]", "169.254.0.5", "[fe80::5]",
+                    "0.0.0.0", "[::]", "[::ffff:10.0.0.5]", "[fd00::5%25sample]")  # privacy-gate: allow
+        for section, key, original in DELIVERY_URLS:
+            line = f'{key} = "{original}"'
+            for host in allowed + rejected:
+                with self.subTest(section=section, host=host):
+                    url = f"http://{host}:8080/sample"
+                    source = self.changed(line, f'{key} = "{url}"\nallow_private_http = true')
+                    if host in allowed:
+                        config = self.load_text(source)
+                        endpoint = getattr(config, section)
+                        self.assertEqual(getattr(endpoint, key), url)
+                        self.assertTrue(endpoint.allow_private_http)
+                        other = config.heartbeat if section == "ntfy" else config.ntfy
+                        self.assertFalse(other.allow_private_http)
+                    else:
+                        self.assert_rejected(source, rf"{section}\.{key}: HTTP requires a private or loopback IP literal")
+
+    def test_delivery_private_http_defaults_to_off_and_requires_a_boolean(self) -> None:
+        for section, key, original in DELIVERY_URLS:
+            with self.subTest(section=section):
+                line = f'{key} = "{original}"'
+                endpoint = getattr(self.load_text(self.source), section)
+                self.assertFalse(endpoint.allow_private_http)
+                https_opt_in = self.load_text(self.changed(line, f"{line}\nallow_private_http = true"))
+                self.assertEqual(getattr(getattr(https_opt_in, section), key), original)
+                http = self.changed(line, f'{key} = "http://10.0.0.5/sample"')  # privacy-gate: allow
+                self.assert_rejected(http, rf"{section}\.{key}: expected a valid HTTPS URL")
+                self.assert_rejected(http.replace(f"[{section}]", f"[{section}]\nallow_private_http = false"),
+                                     rf"{section}\.{key}: expected a valid HTTPS URL")
+                self.assert_rejected(self.changed(line, f'{line}\nallow_private_http = "true"'),
+                                     rf"{section}\.allow_private_http: expected a boolean")
+
+    def test_delivery_private_http_still_rejects_credentials_fragments_queries_and_ca_files(self) -> None:
+        for section, key, original in DELIVERY_URLS:
+            line = f'{key} = "{original}"'
+            for suffix in ("/sample#fragment", "/sample#", "/sample?detail=1", "/sample?"):
+                with self.subTest(section=section, suffix=suffix):
+                    self.assert_rejected(self.changed(line, f'{key} = "http://10.0.0.5{suffix}"\nallow_private_http = true'),  # privacy-gate: allow
+                                         rf"{section}\.{key}: expected a valid HTTP\(S\) URL")
+            credentials_url = "http://synthetic-user:synthetic-value@10.0.0.5/sample"  # privacy-gate: allow
+            self.assert_rejected(self.changed(line, f'{key} = "{credentials_url}"\nallow_private_http = true'),
+                                 rf"{section}\.{key}: expected a valid HTTP\(S\) URL without credentials")
+            self.assert_rejected(self.changed(line, f'{key} = "http://10.0.0.5/sample"\n'  # privacy-gate: allow
+                                                   'allow_private_http = true\nca_file = "sample-ca.pem"'),
+                                 rf"{section}: unknown keys")
 
     def test_new_rules_reject_bad_and_unrelated_parameters(self) -> None:
         for old, key in (

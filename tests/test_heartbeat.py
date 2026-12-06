@@ -233,6 +233,40 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(result, DeliveryResult(DeliveryStatus.FAILED, "http_308"))
         self.assertEqual(self.delays, [])
 
+    def test_direct_private_http_skips_partial_run_and_sends_completed_run_safely(self) -> None:
+        self.config = replace(self.config, heartbeat=replace(
+            self.config.heartbeat, url=f"http://[fd00::5]:8080/heartbeat/{PATH_SEGMENT}", allow_private_http=True,
+        ))
+        self.token_path.write_text(TOKEN, encoding="utf-8")
+        output, errors = StringIO(), StringIO()
+        with (patch("labwatch.heartbeat.HTTPConnection") as connect,
+              patch("labwatch.heartbeat.HTTPSConnection") as tls_connect,
+              redirect_stdout(output), redirect_stderr(errors), self.assertNoLogs()):
+            partial = replace(self.run_result, check_succeeded=False)
+            with patch.object(SecretFile, "read") as read:
+                self.assertEqual(deliver(self.config, partial), DeliveryResult(DeliveryStatus.SKIPPED_PARTIAL))
+                read.assert_not_called()
+            connect.assert_not_called()
+
+            connection = connect.return_value
+            response = connection.getresponse.return_value.__enter__.return_value
+            response.status = 204
+            sent = deliver(self.config, self.run_result, sleep=self.delays.append)
+            connect.assert_called_once_with("fd00::5", port=8080, timeout=self.config.runtime.http_timeout_seconds)
+            connection.request.assert_called_once()
+            self.assertEqual(connection.request.call_args.args, ("POST", f"/heartbeat/{PATH_SEGMENT}"))
+            self.assertEqual(connection.request.call_args.kwargs["headers"]["authorization"], f"Bearer {TOKEN}")
+            connection.close.assert_called_once_with()
+            response.read.assert_not_called()
+
+            connection.request.side_effect = ValueError(TOKEN)
+            failed = deliver(self.config, self.run_result, sleep=self.delays.append)
+            tls_connect.assert_not_called()
+        self.assertEqual(sent, DeliveryResult(DeliveryStatus.SENT))
+        self.assertEqual(failed, DeliveryResult(DeliveryStatus.FAILED, "invalid_response"))
+        self.assertEqual(self.delays, [])
+        self.assertNotIn(TOKEN, repr((sent, failed)) + output.getvalue() + errors.getvalue())
+
     def test_direct_transport_exception_text_and_chain_are_safe(self) -> None:
         request = HTTPRequest("POST", URL, (("Authorization", f"Bearer {TOKEN}"),))
         query = "sample-opaque-query"

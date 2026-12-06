@@ -49,6 +49,9 @@ backup_savings_max_rows = 10
 
 [ntfy]
 base_url = "https://example.com"
+# To use a private IP literal over HTTP, replace base_url with "http://10.0.0.5"  # privacy-gate: allow
+# and uncomment the setting below. HTTP sends the token in cleartext on the LAN.
+# allow_private_http = true
 topic = "sample-topic"
 # Optional authorization is also kept in an external file.
 token_file = "/etc/labwatch/ntfy-token"
@@ -57,6 +60,9 @@ token_file = "/etc/labwatch/ntfy-token"
 # Optional external dead-man checker; delivery is off until explicitly enabled.
 enabled = false
 url = "https://example.com/heartbeat"
+# To use a private IP literal over HTTP, replace url with "http://192.168.0.5/heartbeat"  # privacy-gate: allow
+# and uncomment the setting below. HTTP sends the token in cleartext on the LAN.
+# allow_private_http = true
 # Optional authorization, loaded only when sending an enabled heartbeat.
 # token_file = "/etc/labwatch/heartbeat-token"
 

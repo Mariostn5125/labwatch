@@ -109,16 +109,26 @@ file path, never embedded in the example, command line, fixtures, raw payloads, 
 logs. Read deployment credentials only when executing a configured operation.
 Validate configuration before opening a network connection or writing data;
 reject unknown rule kinds, duplicate IDs, missing fields, invalid intervals,
-percentages outside 0–100, and malformed URLs. Require TLS verification for the
-Proxmox API, ntfy and heartbeat; service probes may explicitly use HTTP. Do not follow
-cross-origin redirects with authorization headers. Bound response sizes, command
-runtime, HTTP attempts, and connection timeouts.
+percentages outside 0–100, and malformed URLs. Require verified HTTPS for the
+Proxmox API. Ntfy and heartbeat also require verified HTTPS by default. Service
+probes may explicitly use HTTP. Production HTTP clients connect directly
+without following redirects. Bound response sizes, command runtime, HTTP
+attempts, and connection timeouts.
+
+`[ntfy]` and `[heartbeat]` each accept the optional boolean `allow_private_http`,
+which defaults to `false`. Setting it to `true` lets that section use an `http://`
+URL with an RFC 1918 IPv4, IPv4 loopback (`127.0.0.0/8`), IPv6 unique-local
+(`fc00::/7`), or IPv6 loopback (`::1`) literal. Hostnames and addresses outside
+those ranges are rejected for HTTP. For example, `[ntfy].base_url` can use
+`http://10.0.0.5` with the opt-in. HTTP sends any configured bearer token in <!-- privacy-gate: allow -->
+cleartext on the LAN. Both delivery clients use the response status to
+determine the delivery outcome and discard the response body.
 
 Proxmox and individual HTTPS probes accept an optional `ca_file` with a PEM
-trust bundle or self-signed server certificate. Resolve relative paths beside
-the config file. The transport uses that file to build the SSL context for the
-request, with certificate and hostname verification enabled. The system trust
-store is the default.
+trust bundle or self-signed server certificate. `ca_file` requires HTTPS.
+Resolve relative paths beside the config file. The transport uses that file to
+build the SSL context for the request, with certificate and hostname
+verification enabled. The system trust store is the default.
 
 Configuration is immutable. Unknown keys and parameters for the wrong alert kind
 are errors. Durations and failure counts must be positive integers, not booleans;
@@ -138,14 +148,13 @@ references are rejected at load time. Use distinct IDs for nodes, jobs and servi
 so an individual monitoring target has unambiguous ownership.
 
 `[heartbeat]` is optional and defaults to disabled when absent. If present it
-requires boolean `enabled`, allows `url` and `token_file`, and rejects other keys.
-An enabled heartbeat requires an HTTPS URL. Disabled configuration may omit the
-URL; any supplied URL must still validate. A token reference requires a URL and
-uses the same lazy `SecretFile` loader as other credentials. Resolve relative paths
-beside the config file. Reject credentials, fragments and query parameters in
-heartbeat URLs, as for the other HTTPS endpoints. The example explicitly sets
-`enabled = false` and supplies a synthetic URL. Only `run` can send the enabled
-heartbeat.
+requires boolean `enabled` and accepts `url`, `token_file`, and `allow_private_http`.
+An enabled heartbeat requires a URL. Disabled configuration may omit the URL,
+and any supplied URL must still validate. A token reference requires a URL and
+uses the same lazy `SecretFile` loader as other credentials. Resolve relative
+paths beside the config file. Ntfy and heartbeat URLs reject credentials,
+fragments, and query strings. The example explicitly sets `enabled = false` and
+supplies a synthetic URL. Only `run` can send the enabled heartbeat.
 
 The collector protocol is conceptually:
 
@@ -376,7 +385,7 @@ diagnosis. No recovery notifications are planned in the first version.
 
 ### External dead-man heartbeat
 
-When explicitly enabled, send one HTTPS POST to `heartbeat.url` after a successful
+When explicitly enabled, send one POST to `heartbeat.url` after a successful
 scheduled pipeline run. The JSON body contains `run_id` and `completed_at` (ISO
 8601 UTC). Use the configured HTTP timeout and attempt limit. Retry timeouts,
 connection and DNS errors, HTTP 429 and 5xx with exponential delays starting at
@@ -530,7 +539,7 @@ Each task includes tests and must pass `./check.sh` before handoff.
 | # | Small task | Acceptance check |
 | --- | --- | --- |
 | 1 | Design, CLI skeleton, package metadata and gate (done) | Help lists all five pipeline commands; each stub fails explicitly; smoke test and syntax check pass |
-| 2 | Typed config and external secret loading, including gap fixes (done) | Example parses into frozen types; all nine rule kinds validate references and parameters; heartbeat defaults off, enforces HTTPS and loads tokens lazily; errors never echo contents |
+| 2 | Typed config and external secret loading, including gap fixes (done) | Example parses into frozen types; all nine rule kinds validate references and parameters; heartbeat defaults off, requires HTTPS by default and loads tokens lazily; errors never echo contents |
 | 3 | Collector contracts, envelopes and fixture transport | Fixed clock produces stable metadata; unexpected HTTP/subprocess requests fail offline |
 | 4 | Proxmox node, guest and storage collection | Synthetic responses yield expected typed records; auth errors, malformed bodies and partial responses are reported |
 | 5 | Proxmox tasks and backup inventory | Paginated/repeated tasks deduplicate; pending/success/failure and incomplete history coverage stay distinct |

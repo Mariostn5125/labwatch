@@ -28,6 +28,14 @@ nonblocking lock. If schedules overlap at a write, the contending stage exits
 with an operational failure. A failed stage withholds the run's success ping.
 If a stage raises an exception, the diagnostic includes its class name.
 
+Ntfy and heartbeat use HTTPS by default. For an HTTP-only LAN ntfy server,
+set `allow_private_http = true` and `base_url = "http://10.0.0.5"` in `[ntfy]`. <!-- privacy-gate: allow -->
+For an HTTP-only heartbeat checker, set `allow_private_http = true` separately
+in `[heartbeat]` and use a URL such as `http://192.168.0.5/heartbeat`. Each <!-- privacy-gate: allow -->
+HTTP URL must use an RFC 1918 IPv4, IPv4 loopback, IPv6 unique-local
+(`fc00::/7`), or IPv6 loopback (`::1`) literal. A bearer token configured for
+either HTTP endpoint travels in cleartext on the LAN. `ca_file` requires HTTPS.
+
 To enable the heartbeat, provision a checker outside the monitored host with
 an independent notification route. Set its timeout to the collection interval
 plus enough grace for normal runtime and delivery retries. For the default

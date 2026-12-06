@@ -21,6 +21,22 @@ class ConfigError(ValueError):
     """Invalid configuration or unavailable external secret; safe to display."""
 
 
+_PRIVATE_HTTP_NETWORKS = tuple(ipaddress.ip_network(network) for network in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128",  # privacy-gate: allow
+))
+
+
+def is_private_http_host(host: str) -> bool:
+    """Accept only unscoped IP literals in the configured private and loopback ranges."""
+    if "%" in host:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(address in network for network in _PRIVATE_HTTP_NETWORKS)
+
+
 @dataclass(frozen=True)
 class SecretFile:
     """A secret reference; no file access or cached secret until read() is called."""
@@ -94,6 +110,7 @@ class NtfyConfig:
     base_url: str
     topic: str
     token_file: SecretFile | None
+    allow_private_http: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +118,7 @@ class HeartbeatConfig:
     enabled: bool = False
     url: str | None = field(default=None, repr=False)
     token_file: SecretFile | None = field(default=None, repr=False)
+    allow_private_http: bool = False
 
 
 @dataclass(frozen=True)
@@ -206,7 +224,7 @@ class _Table:
         path = Path(self.text(key))
         return path if path.is_absolute() else base_dir / path
 
-    def url(self, key: str, *, https: bool) -> str:
+    def url(self, key: str, *, https: bool, allow_private_http: bool = False) -> str:
         value = self.text(key)
         try:
             if any(char.isspace() or char in '\\<>"{}|^`' for char in value):
@@ -214,8 +232,9 @@ class _Table:
             if re.search(r"%(?![0-9a-fA-F]{2})", value):
                 raise ValueError
             parts = urlsplit(value)
-            schemes = ("https",) if https else ("http", "https")
-            if parts.scheme not in schemes or not parts.hostname or parts.fragment:
+            host = parts.hostname
+            schemes = ("https",) if https and not allow_private_http else ("http", "https")
+            if parts.scheme not in schemes or not host or parts.fragment:
                 raise ValueError
             if parts.username is not None or parts.password is not None:
                 raise ValueError
@@ -227,12 +246,16 @@ class _Table:
                 raise ValueError
             if parts.port == 0 or parts.netloc.endswith(":"):
                 raise ValueError
-            if https and parts.query:
+            private_http = allow_private_http and parts.scheme == "http"
+            if (https and parts.query) or (private_http and ("#" in value or "?" in value)):
                 raise ValueError
-            _validate_host(parts.hostname)
+            if not private_http:
+                _validate_host(host)
         except (ValueError, UnicodeError):
-            protocol = "HTTPS" if https else "HTTP(S)"
+            protocol = "HTTPS" if https and not allow_private_http else "HTTP(S)"
             raise ConfigError(f"{self.location}.{key}: expected a valid {protocol} URL without credentials") from None
+        if private_http and not is_private_http_host(host):
+            raise ConfigError(f"{self.location}.{key}: HTTP requires a private or loopback IP literal")
         return value
 
 
@@ -278,14 +301,16 @@ def _service(value: object, index: int, base_dir: Path) -> ServiceConfig:
 
 
 def _heartbeat(value: object, base_dir: Path) -> HeartbeatConfig:
-    table = _Table(value, "heartbeat", ("enabled",), ("url", "token_file"))
+    table = _Table(value, "heartbeat", ("enabled",), ("url", "token_file", "allow_private_http"))
     enabled = table.boolean("enabled")
+    allow_private_http = table.boolean("allow_private_http") if "allow_private_http" in table.values else False
     if "url" not in table.values and (enabled or "token_file" in table.values):
         raise ConfigError("heartbeat: missing required fields: url")
     return HeartbeatConfig(
         enabled=enabled,
-        url=table.url("url", https=True) if "url" in table.values else None,
+        url=table.url("url", https=True, allow_private_http=allow_private_http) if "url" in table.values else None,
         token_file=SecretFile(table.path("token_file", base_dir)) if "token_file" in table.values else None,
+        allow_private_http=allow_private_http,
     )
 
 
@@ -386,7 +411,8 @@ def load_config(path: str | Path) -> Config:
     gpu = _Table(root.values["gpu"], "gpu", ("enabled",))
     quality = _Table(root.values["quality"], "quality", ("max_age_seconds", "max_gap_seconds"))
     forecast = _Table(root.values["forecast"], "forecast", ("window_days", "minimum_days", "minimum_samples"))
-    ntfy = _Table(root.values["ntfy"], "ntfy", ("base_url", "topic"), ("token_file",))
+    ntfy = _Table(root.values["ntfy"], "ntfy", ("base_url", "topic"), ("token_file", "allow_private_http"))
+    ntfy_allow_private_http = ntfy.boolean("allow_private_http") if "allow_private_http" in ntfy.values else False
     report = _Table(root.values.get("report", {}), "report", (), ("backup_savings_max_rows",))
     config = Config(
         runtime=RuntimeConfig(
@@ -411,8 +437,9 @@ def load_config(path: str | Path) -> Config:
             forecast.positive("minimum_samples"),
         ),
         ntfy=NtfyConfig(
-            ntfy.url("base_url", https=True), ntfy.identifier("topic"),
+            ntfy.url("base_url", https=True, allow_private_http=ntfy_allow_private_http), ntfy.identifier("topic"),
             SecretFile(ntfy.path("token_file", path.parent)) if "token_file" in ntfy.values else None,
+            allow_private_http=ntfy_allow_private_http,
         ),
         alerts=tuple(
             _alert(value, index)

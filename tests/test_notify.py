@@ -70,7 +70,7 @@ class NotifyTest(unittest.TestCase):
             raw.write_result(HTTPCollector().collect(context))
             raw.finish(at)
 
-    def deliver(self, http: FakeTransport, at: datetime = NOW) -> DeliveryResult:
+    def deliver(self, http: FakeTransport | None = None, at: datetime = NOW) -> DeliveryResult:
         return run(self.config, http=http, clock=FixedClock(at), sleep=self.delays.append)
 
     def rows(self, query: str) -> list[tuple]:
@@ -159,6 +159,43 @@ class NotifyTest(unittest.TestCase):
                 self.assertEqual(self.rows("SELECT last_sent_at FROM alert_state"), [(None,)])
                 self.assertEqual(self.rows("SELECT delivery_id, sent_at, last_error FROM alert_outbox"),
                                  [(failure.delivery_id, None, f"http_{status}")])
+
+    def test_direct_private_http_sends_token_without_following_redirects_or_logging_it(self) -> None:
+        token = "synthetic-ntfy-opaque-value"  # privacy-gate: allow
+        token_path = self.directory / "sample-ntfy-credential.txt"
+        token_path.write_text(token, encoding="utf-8")
+        self.config = replace(self.config, ntfy=replace(
+            self.config.ntfy, base_url="http://10.0.0.5/notify/", allow_private_http=True,  # privacy-gate: allow
+            token_file=SecretFile(token_path),
+        ))
+        self.probe(NOW, 503)
+        output, errors = StringIO(), StringIO()
+        with (patch("labwatch.notify.HTTPConnection") as connect,
+              patch("labwatch.notify.HTTPSConnection") as tls_connect,
+              redirect_stdout(output), redirect_stderr(errors), self.assertNoLogs()):
+            connection = connect.return_value
+            response = connection.getresponse.return_value.__enter__.return_value
+            response.status = 307
+            redirected = self.deliver()
+            connect.assert_called_once_with("10.0.0.5", port=80, timeout=self.config.runtime.http_timeout_seconds)  # privacy-gate: allow
+            connection.request.assert_called_once()
+            self.assertEqual(connection.request.call_args.args, ("POST", "/notify/sample-topic"))
+            self.assertEqual(connection.request.call_args.kwargs["headers"]["authorization"], f"Bearer {token}")
+            connection.close.assert_called_once_with()
+            response.read.assert_not_called()
+            response.getheader.assert_not_called()
+
+            connection.request.side_effect = ValueError(token)
+            failed = self.deliver()
+            self.assertEqual(self.rows("SELECT last_error FROM alert_outbox"), [("invalid_response",)])
+            connection.request.side_effect = None
+            response.status = 204
+            self.assertEqual(self.deliver(), DeliveryResult(1, 0, ()))
+            tls_connect.assert_not_called()
+        self.assertEqual(redirected.failures[0].code, "http_307")
+        self.assertEqual(failed.failures[0].code, "invalid_response")
+        self.assertEqual(self.delays, [])
+        self.assertNotIn(token, repr((redirected, failed)) + output.getvalue() + errors.getvalue())
 
     def test_restart_after_acceptance_replays_the_same_delivery_id(self) -> None:
         self.probe(NOW, 503)
